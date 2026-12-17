@@ -13,6 +13,11 @@ What it does
   5. Patches Canvas.java: always use bilinear smoothing when the game screen
      is scaled up (the pixels are no longer blocky).
 
+  6. Patches AppClassLoader.getResourceAsStream(): lebih dulu cari resource di
+     dalam APK (tanpa awalan "/"), supaya file .pak game ketemu. Dijalankan juga
+     pada --plain.
+  7. Membuang contoh bawaan flavor midlet (HelloMidlet.java, sample.ext).
+
 Every patch fails loudly if its anchor is not found, so a changed upstream
 shows up as a clear error in the Actions log instead of a silent no-op.
 """
@@ -198,6 +203,47 @@ def patch_smoothing(j2me, enabled):
     print("Canvas patched (bilinear smoothing forced on)")
 
 
+def remove_samples(j2me):
+    """Buang contoh bawaan flavor midlet supaya tidak ikut ter-build."""
+    base = os.path.join(j2me, "app", "src", "midlet")
+    for rel in ("java/com/example/porting/HelloMidlet.java",
+                "resources/com/example/porting/sample.ext"):
+        f = os.path.join(base, rel)
+        if os.path.isfile(f):
+            os.remove(f)
+            print("contoh bawaan dibuang: " + rel)
+
+
+def patch_resource_loader(j2me):
+    path = os.path.join(j2me, "app", "src", "main", "java",
+                        "javax", "microedition", "shell", "AppClassLoader.java")
+    if not os.path.isfile(path):
+        die("AppClassLoader.java not found at " + path)
+    src = read(path)
+    if "resource-loader: " + MARK in src:
+        print("AppClassLoader already patched")
+        return
+    sig = re.compile(
+        r"(public\s+static\s+InputStream\s+getResourceAsStream\s*\(\s*"
+        r"Class<\?>\s+resClass\s*,\s*String\s+resName\s*\)\s*\{)")
+    inject = (
+        "\n\t\t// resource-loader: " + MARK + " (cari di dalam APK dulu)"
+        "\n\t\tif (resName != null && !resName.isEmpty()) {"
+        "\n\t\t\tString apkName = resName.charAt(0) == '/' ? resName.substring(1) : resName;"
+        "\n\t\t\ttry {"
+        "\n\t\t\t\tInputStream apkStream = AppClassLoader.class.getClassLoader().getResourceAsStream(apkName);"
+        "\n\t\t\t\tif (apkStream != null) return apkStream;"
+        "\n\t\t\t} catch (Throwable ignored) {"
+        "\n\t\t\t}"
+        "\n\t\t}"
+    )
+    src, n = sig.subn(lambda m: m.group(1) + inject, src, count=1)
+    if n != 1:
+        die("AppClassLoader.getResourceAsStream(Class, String) not found")
+    write(path, src)
+    print("AppClassLoader patched (APK resource lookup first)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--j2me", required=True, help="path to J2ME-Loader checkout")
@@ -214,6 +260,8 @@ def main():
     keep = str(args.keep_stock_vk).strip().lower() in ("1", "true", "yes", "y")
     split_jar(args.j2me, args.jar)
     patch_gradle(args.j2me)
+    remove_samples(args.j2me)
+    patch_resource_loader(args.j2me)
     if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
         print("PLAIN build: patch activity/canvas dilewati")
         print("prepare: OK")
