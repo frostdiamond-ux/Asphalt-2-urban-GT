@@ -258,6 +258,7 @@ jobs:
           sleep 5
           adb shell "cat /data/anr/*" > threads.txt
           kill $LOGPID 2>/dev/null
+          grep -E "RESDIAG|MicroLoader|AppClassLoader" logcat-full.txt > resdiag.txt
           grep -E "AndroidRuntime|FATAL|Exception|Error|OpenGL|GLThread|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt | head -c 5000000 > logcat-errors.txt
           true
           EOF
@@ -279,6 +280,7 @@ jobs:
           path: |
             logcat-full.txt
             logcat-errors.txt
+            resdiag.txt
             apk-contents.txt
             shot*.png
             ui.xml
