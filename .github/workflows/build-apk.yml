@@ -110,6 +110,16 @@ jobs:
             grep -rn "getResourceAsStream\|getAppDir\|getResDir\|resDir\|RES_DIR\|\"res\"" j2me-loader/app/src/main/java --include=*.java | head -60
           } | tee diag.txt
 
+      - name: Diagnostik AppClassLoader
+        run: |
+          {
+            echo "===== AppClassLoader.java 1-160 ====="
+            sed -n '1,160p' j2me-loader/app/src/main/java/javax/microedition/shell/AppClassLoader.java
+            echo
+            echo "===== MicroLoader.java 120-210 ====="
+            sed -n '120,210p' j2me-loader/app/src/main/java/javax/microedition/shell/MicroLoader.java
+          } | tee diag2.txt
+
       - name: Embed game + landscape patches
         run: |
           python3 prepare.py \
@@ -154,7 +164,9 @@ jobs:
         if: always()
         with:
           name: build-diagnostics
-          path: diag.txt
+          path: |
+            diag.txt
+            diag2.txt
           if-no-files-found: warn
 
   emulator-test:
@@ -247,6 +259,35 @@ jobs:
           adb shell "cat /data/anr/*" > threads.txt
           kill $LOGPID 2>/dev/null
           grep -E "AndroidRuntime|FATAL|Exception|Error|OpenGL|GLThread|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt | head -c 5000000 > logcat-errors.txt
+          true
+          EOF
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          force-avd-creation: false
+          disable-animations: true
+          script: bash emu-test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-logs
+          path: |
+            logcat-full.txt
+            logcat-errors.txt
+            apk-contents.txt
+            shot*.png
+            ui.xml
+            ui0.xml
+            tap.txt
+            tapped.txt
+            ps.txt
+            threads.txt
+          if-no-files-found: warngcat-full.txt | head -c 5000000 > logcat-errors.txt
           true
           EOF
 
