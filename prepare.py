@@ -214,8 +214,8 @@ def remove_samples(j2me):
 
 
 def patch_res_diag(j2me):
-    """Diagnostik runtime: log (tag RESDIAG) apakah getResourceAsStream menemukan
-    file .pak di dalam APK. Disisipkan di MicroLoader.loadMIDletList()."""
+    """Diagnostik runtime (tag RESDIAG): bandingkan getResourceAsStream dari kelas
+    MicroLoader vs kelas game (e, cMIDlet), di thread utama dan thread lain."""
     path = os.path.join(j2me, "app", "src", "main", "java",
                         "javax", "microedition", "shell", "MicroLoader.java")
     if not os.path.isfile(path):
@@ -228,20 +228,47 @@ def patch_res_diag(j2me):
         r'(\}\s*else\s*\{\s*)'
         r'(try\s*\(InputStream\s+stream\s*=\s*getClass\(\)\.getResourceAsStream'
         r'\("/MIDLET-META-INF/MANIFEST\.MF"\)\)\s*\{)')
-    inject = (
-        "// res-diag: " + MARK + "\n"
-        "\t\t\tfor (String rn : new String[]{\"/MIDLET-META-INF/MANIFEST.MF\", \"/CAR.pak\", "
-        "\"/FONT.pak\", \"/ANIM.pak\", \"/BGM.pak\", \"/SPRITE.pak\", \"/dummy.hdp\"}) {\n"
-        "\t\t\t\ttry (InputStream ds = getClass().getResourceAsStream(rn)) {\n"
-        "\t\t\t\t\tLog.w(\"RESDIAG\", rn + \" -> \" + (ds == null ? \"NULL\" : \"ok avail=\" + ds.available()));\n"
-        "\t\t\t\t} catch (Throwable t) {\n"
-        "\t\t\t\t\tLog.w(\"RESDIAG\", rn + \" EXC \" + t);\n"
-        "\t\t\t\t}\n"
-        "\t\t\t}\n"
-        "\t\t\tLog.w(\"RESDIAG\", \"loader=\" + getClass().getClassLoader());\n"
-        "\t\t\t"
-    )
-    src, n = anchor.subn(lambda m: m.group(1) + inject + m.group(2), src, count=1)
+    java = r"""// res-diag: __MARK__
+			final String[] rdNames = {"/MIDLET-META-INF/MANIFEST.MF", "/CAR.pak", "/BGM.pak", "/dummy.hdp"};
+			final Class<?>[] rdCls = new Class<?>[3];
+			rdCls[0] = getClass();
+			try {
+				rdCls[1] = Class.forName("e", false, getClass().getClassLoader());
+			} catch (Throwable t) {
+				Log.w("RESDIAG", "forName(e) gagal: " + t);
+			}
+			try {
+				rdCls[2] = Class.forName("cMIDlet", false, getClass().getClassLoader());
+			} catch (Throwable t) {
+				Log.w("RESDIAG", "forName(cMIDlet) gagal: " + t);
+			}
+			Runnable rdRun = new Runnable() {
+				@Override
+				public void run() {
+					for (Class<?> rc : rdCls) {
+						if (rc == null) continue;
+						ClassLoader rl = rc.getClassLoader();
+						for (String rn : rdNames) {
+							try (InputStream ds = rc.getResourceAsStream(rn)) {
+								Log.w("RESDIAG", Thread.currentThread().getName() + " | " + rc.getName()
+										+ " | " + rn + " -> " + (ds == null ? "NULL" : "ok avail=" + ds.available())
+										+ " | loader#" + System.identityHashCode(rl));
+							} catch (Throwable t) {
+								Log.w("RESDIAG", rc.getName() + " " + rn + " EXC " + t);
+							}
+						}
+					}
+				}
+			};
+			rdRun.run();
+			Thread rdThread = new Thread(rdRun, "resdiag-thread");
+			rdThread.start();
+			try {
+				rdThread.join(3000);
+			} catch (Throwable ignored) {
+			}
+			""".replace("__MARK__", MARK)
+    src, n = anchor.subn(lambda m: m.group(1) + java + m.group(2), src, count=1)
     if n != 1:
         die("blok else{ try(getResourceAsStream MANIFEST) } tidak ditemukan di MicroLoader")
     write(path, src)
