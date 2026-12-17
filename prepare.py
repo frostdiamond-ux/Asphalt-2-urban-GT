@@ -98,19 +98,32 @@ def split_jar(j2me, jar):
 
 
 def patch_gradle(j2me):
-    path = os.path.join(j2me, "app", "build.gradle")
+    app = os.path.join(j2me, "app")
+    groovy = os.path.join(app, "build.gradle")
+    kts = os.path.join(app, "build.gradle.kts")
+    if os.path.isfile(groovy):
+        path, is_kts = groovy, False
+    elif os.path.isfile(kts):
+        path, is_kts = kts, True
+    else:
+        print("isi app/:", sorted(os.listdir(app)))
+        die("tidak ada app/build.gradle maupun app/build.gradle.kts")
     src = read(path)
-    if "midletImplementation" in src and "game-classes.jar" in src:
-        print("build.gradle already patched")
+    if "game-classes.jar" in src:
+        print(os.path.basename(path) + " already patched")
         return
+    if "midlet" not in src:
+        print("PERINGATAN: kata 'midlet' tidak ada di " + path)
+    if is_kts:
+        dep = '    "midletImplementation"(files("libs/game-classes.jar"))\n'
+    else:
+        dep = "    midletImplementation files('libs/game-classes.jar')\n"
     src = src.rstrip() + (
         "\n\n// " + MARK + ": game classes for the midlet flavor\n"
-        "dependencies {\n"
-        "    midletImplementation files('libs/game-classes.jar')\n"
-        "}\n"
+        "dependencies {\n" + dep + "}\n"
     )
     write(path, src)
-    print("build.gradle patched")
+    print(os.path.basename(path) + " patched")
 
 
 def patch_activity(j2me, overlay, keep_stock_vk):
