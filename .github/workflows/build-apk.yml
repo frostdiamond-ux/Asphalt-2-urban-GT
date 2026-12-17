@@ -14,6 +14,10 @@ on:
         description: "Haluskan gambar (bilinear) saat diperbesar"
         type: boolean
         default: true
+      plain_build:
+        description: "Uji: hanya embed game, tanpa patch landscape/overlay"
+        type: boolean
+        default: true
   push:
     branches: [main, master]
 
@@ -25,6 +29,7 @@ jobs:
       J2ME_REF: ${{ github.event.inputs.j2me_ref || 'master' }}
       KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'true' }}
       SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
+      PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -58,7 +63,8 @@ jobs:
             --jar Asphalt_Urban_GT2.jar \
             --overlay LandscapeControls.java \
             --keep-stock-vk "$KEEP_STOCK_VK" \
-            --smooth "$SMOOTH_FILTER"
+            --smooth "$SMOOTH_FILTER" \
+            --plain "$PLAIN_BUILD"
 
       - name: Throwaway signing key (J2ME-Loader needs keystore.properties)
         run: |
