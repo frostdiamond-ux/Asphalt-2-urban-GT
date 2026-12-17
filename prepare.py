@@ -13,9 +13,8 @@ What it does
   5. Patches Canvas.java: always use bilinear smoothing when the game screen
      is scaled up (the pixels are no longer blocky).
 
-  6. Patches AppClassLoader.getResourceAsStream(): lebih dulu cari resource di
-     dalam APK (tanpa awalan "/"), supaya file .pak game ketemu. Dijalankan juga
-     pada --plain.
+  6. Diagnostik: MicroLoader mencatat (tag RESDIAG) apakah resource .pak ketemu
+     lewat getResourceAsStream. Dijalankan juga pada --plain.
   7. Membuang contoh bawaan flavor midlet (HelloMidlet.java, sample.ext).
 
 Every patch fails loudly if its anchor is not found, so a changed upstream
@@ -214,34 +213,39 @@ def remove_samples(j2me):
             print("contoh bawaan dibuang: " + rel)
 
 
-def patch_resource_loader(j2me):
+def patch_res_diag(j2me):
+    """Diagnostik runtime: log (tag RESDIAG) apakah getResourceAsStream menemukan
+    file .pak di dalam APK. Disisipkan di MicroLoader.loadMIDletList()."""
     path = os.path.join(j2me, "app", "src", "main", "java",
-                        "javax", "microedition", "shell", "AppClassLoader.java")
+                        "javax", "microedition", "shell", "MicroLoader.java")
     if not os.path.isfile(path):
-        die("AppClassLoader.java not found at " + path)
+        die("MicroLoader.java not found at " + path)
     src = read(path)
-    if "resource-loader: " + MARK in src:
-        print("AppClassLoader already patched")
+    if "res-diag: " + MARK in src:
+        print("MicroLoader already patched")
         return
-    sig = re.compile(
-        r"(public\s+static\s+InputStream\s+getResourceAsStream\s*\(\s*"
-        r"Class<\?>\s+resClass\s*,\s*String\s+resName\s*\)\s*\{)")
+    anchor = re.compile(
+        r'(\}\s*else\s*\{\s*)'
+        r'(try\s*\(InputStream\s+stream\s*=\s*getClass\(\)\.getResourceAsStream'
+        r'\("/MIDLET-META-INF/MANIFEST\.MF"\)\)\s*\{)')
     inject = (
-        "\n\t\t// resource-loader: " + MARK + " (cari di dalam APK dulu)"
-        "\n\t\tif (resName != null && !resName.isEmpty()) {"
-        "\n\t\t\tString apkName = resName.charAt(0) == '/' ? resName.substring(1) : resName;"
-        "\n\t\t\ttry {"
-        "\n\t\t\t\tInputStream apkStream = AppClassLoader.class.getClassLoader().getResourceAsStream(apkName);"
-        "\n\t\t\t\tif (apkStream != null) return apkStream;"
-        "\n\t\t\t} catch (Throwable ignored) {"
-        "\n\t\t\t}"
-        "\n\t\t}"
+        "// res-diag: " + MARK + "\n"
+        "\t\t\tfor (String rn : new String[]{\"/MIDLET-META-INF/MANIFEST.MF\", \"/CAR.pak\", "
+        "\"/FONT.pak\", \"/ANIM.pak\", \"/BGM.pak\", \"/SPRITE.pak\", \"/dummy.hdp\"}) {\n"
+        "\t\t\t\ttry (InputStream ds = getClass().getResourceAsStream(rn)) {\n"
+        "\t\t\t\t\tLog.w(\"RESDIAG\", rn + \" -> \" + (ds == null ? \"NULL\" : \"ok avail=\" + ds.available()));\n"
+        "\t\t\t\t} catch (Throwable t) {\n"
+        "\t\t\t\t\tLog.w(\"RESDIAG\", rn + \" EXC \" + t);\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t\tLog.w(\"RESDIAG\", \"loader=\" + getClass().getClassLoader());\n"
+        "\t\t\t"
     )
-    src, n = sig.subn(lambda m: m.group(1) + inject, src, count=1)
+    src, n = anchor.subn(lambda m: m.group(1) + inject + m.group(2), src, count=1)
     if n != 1:
-        die("AppClassLoader.getResourceAsStream(Class, String) not found")
+        die("blok else{ try(getResourceAsStream MANIFEST) } tidak ditemukan di MicroLoader")
     write(path, src)
-    print("AppClassLoader patched (APK resource lookup first)")
+    print("MicroLoader patched (RESDIAG logging)")
 
 
 def main():
@@ -261,7 +265,7 @@ def main():
     split_jar(args.j2me, args.jar)
     patch_gradle(args.j2me)
     remove_samples(args.j2me)
-    patch_resource_loader(args.j2me)
+    patch_res_diag(args.j2me)
     if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
         print("PLAIN build: patch activity/canvas dilewati")
         print("prepare: OK")
