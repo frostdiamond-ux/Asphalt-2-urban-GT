@@ -95,3 +95,79 @@ jobs:
           name: asphalt-urban-gt2-apk
           path: dist/*.apk
           if-no-files-found: error
+
+  emulator-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: asphalt-urban-gt2-apk
+          path: dist
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Write test script
+        run: |
+          cat > emu-test.sh <<'EOF'
+          set -x
+          APK=$(ls dist/*.apk | head -1)
+          unzip -l "$APK" > apk-contents.txt
+          adb install -r "$APK"
+          PKG=$(adb shell pm list packages | grep androidlet | head -1 | cut -d: -f2 | tr -d '\r')
+          echo "PACKAGE=$PKG"
+          adb logcat -c
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+          sleep 10
+          adb exec-out screencap -p > shot1-launch.png
+          adb shell uiautomator dump /sdcard/ui.xml
+          adb pull /sdcard/ui.xml ui.xml
+          python3 - <<'PY' > tap.txt
+          import re
+          x = open("ui.xml", encoding="utf-8", errors="replace").read()
+          for m in re.finditer(r'<node[^>]*>', x):
+              n = m.group(0)
+              t = re.search(r'text="([^"]*)"', n)
+              b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
+              if t and b and t.group(1).strip().upper() in ("MULAI", "START"):
+                  a = list(map(int, b.groups()))
+                  print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)
+                  break
+          PY
+          cat tap.txt
+          if [ -s tap.txt ]; then adb shell input tap $(cat tap.txt); fi
+          sleep 20
+          adb exec-out screencap -p > shot2-after-start.png
+          adb logcat -d > logcat-full.txt
+          grep -E "AndroidRuntime|FATAL|Exception|j2me|System.err|Process .* has died" logcat-full.txt > logcat-errors.txt
+          true
+          EOF
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          force-avd-creation: false
+          disable-animations: true
+          script: bash emu-test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-logs
+          path: |
+            logcat-full.txt
+            logcat-errors.txt
+            apk-contents.txt
+            shot1-launch.png
+            shot2-after-start.png
+            ui.xml
+            tap.txt
+          if-no-files-found: warn
