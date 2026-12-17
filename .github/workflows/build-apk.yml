@@ -1,101 +1,3 @@
-name: Build Asphalt Urban GT2 APK
-
-on:
-  workflow_dispatch:
-    inputs:
-      j2me_ref:
-        description: "Branch / tag / commit J2ME-Loader"
-        default: "master"
-      keep_stock_vk:
-        description: "Pertahankan tombol virtual bawaan J2ME-Loader (cadangan)"
-        type: boolean
-        default: true
-      smooth_filter:
-        description: "Haluskan gambar (bilinear) saat diperbesar"
-        type: boolean
-        default: true
-      plain_build:
-        description: "Uji: hanya embed game, tanpa patch landscape/overlay"
-        type: boolean
-        default: true
-  push:
-    branches: [main, master]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      J2ME_REF: ${{ github.event.inputs.j2me_ref || 'master' }}
-      KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'true' }}
-      SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
-      PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'true' }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Clone J2ME-Loader
-        run: |
-          git clone https://github.com/nikita36078/J2ME-Loader.git j2me-loader
-          git -C j2me-loader checkout "$J2ME_REF"
-          git -C j2me-loader submodule update --init --recursive
-          git -C j2me-loader log -1 --oneline
-
-      - name: Install SDK/NDK that J2ME-Loader asks for
-        run: |
-          SDKM="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
-          prop() { grep -E "^$1[[:space:]]*=" j2me-loader/gradle.properties | head -n1 | cut -d= -f2 | tr -d ' \r'; }
-          NDK="$(prop NDK_VERSION)"
-          SDK="$(prop COMPILE_SDK)"
-          echo "NDK_VERSION=$NDK COMPILE_SDK=$SDK"
-          yes | "$SDKM" --licenses > /dev/null || true
-          if [ -n "$SDK" ]; then "$SDKM" "platforms;android-$SDK"; fi
-          if [ -n "$NDK" ]; then "$SDKM" "ndk;$NDK"; fi
-
-      - name: Embed game + landscape patches
-        run: |
-          python3 prepare.py \
-            --j2me j2me-loader \
-            --jar Asphalt_Urban_GT2.jar \
-            --overlay LandscapeControls.java \
-            --keep-stock-vk "$KEEP_STOCK_VK" \
-            --smooth "$SMOOTH_FILTER" \
-            --plain "$PLAIN_BUILD"
-
-      - name: Throwaway signing key (J2ME-Loader needs keystore.properties)
-        run: |
-          keytool -genkeypair -keystore j2me-loader/ci.keystore -alias ci \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass android -keypass android -dname "CN=Asphalt Android Port"
-          {
-            echo "keyAlias=ci"
-            echo "keyPassword=android"
-            echo "storeFile=$GITHUB_WORKSPACE/j2me-loader/ci.keystore"
-            echo "storePassword=android"
-          } > j2me-loader/keystore.properties
-
-      - name: Build APK
-        working-directory: j2me-loader
-        run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :app:assembleMidletDebug
-
-      - name: Collect APK
-        run: |
-          mkdir -p dist
-          find j2me-loader/app/build/outputs/apk/midlet -name '*.apk' -exec cp {} dist/ \;
-          ls -la dist
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: asphalt-urban-gt2-apk
-          path: dist/*.apk
-          if-no-files-found: error
-
   emulator-test:
     needs: build
     runs-on: ubuntu-latest
@@ -114,20 +16,7 @@ jobs:
 
       - name: Write test script
         run: |
-          cat > emu-test.sh <<'EOF'
-          set -x
-          APK=$(ls dist/*.apk | head -1)
-          unzip -l "$APK" > apk-contents.txt
-          adb install -r "$APK"
-          PKG=$(adb shell pm list packages | grep androidlet | head -1 | cut -d: -f2 | tr -d '\r')
-          echo "PACKAGE=$PKG"
-          adb logcat -c
-          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
-          sleep 10
-          adb exec-out screencap -p > shot1-launch.png
-          adb shell uiautomator dump /sdcard/ui.xml
-          adb pull /sdcard/ui.xml ui.xml
-          python3 - <<'PY' > tap.txt
+          cat > find_tap.py <<'EOF'
           import re
           x = open("ui.xml", encoding="utf-8", errors="replace").read()
           for m in re.finditer(r'<node[^>]*>', x):
@@ -138,13 +27,39 @@ jobs:
                   a = list(map(int, b.groups()))
                   print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)
                   break
-          PY
-          cat tap.txt
-          if [ -s tap.txt ]; then adb shell input tap $(cat tap.txt); fi
-          sleep 20
-          adb exec-out screencap -p > shot2-after-start.png
+          EOF
+          cat > emu-test.sh <<'EOF'
+          set -x
+          APK=$(ls dist/*.apk | head -1)
+          unzip -l "$APK" > apk-contents.txt
+          adb install -r "$APK"
+          PKG=$(adb shell pm list packages | grep androidlet | head -1 | cut -d: -f2 | tr -d '\r')
+          echo "PACKAGE=$PKG"
+          adb logcat -c
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+          tapped=0
+          for i in $(seq 1 40); do
+            adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+            adb pull /sdcard/ui.xml ui.xml > /dev/null 2>&1
+            python3 find_tap.py > tap.txt
+            if [ -s tap.txt ]; then
+              adb exec-out screencap -p > shot1-config.png
+              adb shell input tap $(cat tap.txt)
+              tapped=1
+              break
+            fi
+            sleep 1
+          done
+          echo "tapped=$tapped" > tapped.txt
+          sleep 4
+          adb exec-out screencap -p > shot2a.png
+          sleep 10
+          adb exec-out screencap -p > shot2b.png
+          sleep 10
+          adb exec-out screencap -p > shot2c.png
+          adb shell ps -A | grep androidlet > ps.txt
           adb logcat -d > logcat-full.txt
-          grep -E "AndroidRuntime|FATAL|Exception|j2me|System.err|Process .* has died" logcat-full.txt > logcat-errors.txt
+          grep -E "AndroidRuntime|FATAL|Exception|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt > logcat-errors.txt
           true
           EOF
 
@@ -166,8 +81,9 @@ jobs:
             logcat-full.txt
             logcat-errors.txt
             apk-contents.txt
-            shot1-launch.png
-            shot2-after-start.png
+            shot*.png
             ui.xml
             tap.txt
+            tapped.txt
+            ps.txt
           if-no-files-found: warn
