@@ -207,11 +207,17 @@ def main():
         "LandscapeControls.java"))
     ap.add_argument("--keep-stock-vk", default="true")
     ap.add_argument("--smooth", default="true")
+    ap.add_argument("--plain", default="false",
+                    help="true = hanya embed game, tanpa patch landscape/overlay/filter (untuk uji)")
     args = ap.parse_args()
 
     keep = str(args.keep_stock_vk).strip().lower() in ("1", "true", "yes", "y")
     split_jar(args.j2me, args.jar)
     patch_gradle(args.j2me)
+    if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
+        print("PLAIN build: patch activity/canvas dilewati")
+        print("prepare: OK")
+        return
     patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
     patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
     print("prepare: OK")
