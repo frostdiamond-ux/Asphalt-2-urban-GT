@@ -37,6 +37,7 @@ jobs:
         run: |
           git clone https://github.com/nikita36078/J2ME-Loader.git j2me-loader
           git -C j2me-loader checkout "$J2ME_REF"
+          git -C j2me-loader submodule update --init --recursive
           git -C j2me-loader log -1 --oneline
 
       - name: Install SDK/NDK that J2ME-Loader asks for
