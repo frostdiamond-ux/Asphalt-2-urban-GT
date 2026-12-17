@@ -287,33 +287,4 @@ jobs:
             tapped.txt
             ps.txt
             threads.txt
-          if-no-files-found: warngcat-full.txt | head -c 5000000 > logcat-errors.txt
-          true
-          EOF
-
-      - name: Run on emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          target: default
-          force-avd-creation: false
-          disable-animations: true
-          script: bash emu-test.sh
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: emulator-logs
-          path: |
-            logcat-full.txt
-            logcat-errors.txt
-            apk-contents.txt
-            shot*.png
-            ui.xml
-            ui0.xml
-            tap.txt
-            tapped.txt
-            ps.txt
-            threads.txt
           if-no-files-found: warn
