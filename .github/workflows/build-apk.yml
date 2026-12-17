@@ -79,6 +79,21 @@ jobs:
           EOF
           python3 fix_micro.py
 
+      - name: Langsung masuk game (lewati layar pengaturan)
+        run: |
+          cat > fix_start.py <<'PY'
+          import re, pathlib, sys
+          p = pathlib.Path("j2me-loader/app/src/main/java/ru/playsoftware/j2meloader/config/ConfigActivity.java")
+          s = p.read_text(encoding="utf-8")
+          s, n = re.subn(r'if \(!params\.isNew && !needShow\) \{',
+                         'if (!isProfile) {\n\t\t\tneedShow = false;\n\t\t\tProfilesManager.saveConfig(params);', s, count=1)
+          if n != 1:
+              sys.exit("ANCHOR TIDAK KETEMU: ConfigActivity")
+          p.write_text(s, encoding="utf-8")
+          print("ConfigActivity dipatch OK")
+          PY
+          python3 fix_start.py
+
       - name: Embed game + landscape patches
         run: |
           python3 prepare.py \
@@ -163,7 +178,12 @@ jobs:
           adb install -r "$APK"
           PKG=$(adb shell pm list packages | grep androidlet | head -1 | cut -d: -f2 | tr -d '\r')
           echo "PACKAGE=$PKG"
+          adb root; adb wait-for-device
+          adb logcat -G 16M
           adb logcat -c
+          # rekam terus sejak sebelum app dibuka (logcat -d di akhir ternyata terpotong)
+          adb logcat -b main,system,crash -v threadtime > logcat-full.txt &
+          LOGPID=$!
           adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
           sleep 3
           adb exec-out screencap -p > shot0-start.png
@@ -189,9 +209,18 @@ jobs:
           adb exec-out screencap -p > shot2b.png
           sleep 10
           adb exec-out screencap -p > shot2c.png
+          # tekan OK, lihat apakah layar game berubah
+          adb shell input keyevent KEYCODE_DPAD_CENTER
+          sleep 5
+          adb exec-out screencap -p > shot3-after-ok.png
           adb shell ps -A | grep androidlet > ps.txt
-          adb logcat -d > logcat-full.txt
-          grep -E "AndroidRuntime|FATAL|Exception|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt > logcat-errors.txt
+          # dump semua thread: menunjukkan game macet di baris mana
+          APPPID=$(adb shell pidof "$PKG" | tr -d '\r')
+          adb shell kill -3 $APPPID
+          sleep 5
+          adb shell "cat /data/anr/*" > threads.txt
+          kill $LOGPID
+          grep -E "AndroidRuntime|FATAL|Exception|Error|OpenGL|GLThread|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt > logcat-errors.txt
           true
           EOF
 
@@ -219,4 +248,5 @@ jobs:
             tap.txt
             tapped.txt
             ps.txt
+            threads.txt
           if-no-files-found: warn
