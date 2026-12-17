@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Prepare a J2ME-Loader checkout so `assembleMidletDebug` builds a standalone,
+landscape-only APK of one MIDlet jar.
+
+What it does
+  1. Splits the game jar: classes -> app/libs/game-classes.jar,
+     everything else -> app/src/midlet/resources/, manifest ->
+     app/src/midlet/resources/MIDLET-META-INF/MANIFEST.MF
+  2. Adds `midletImplementation files('libs/game-classes.jar')` to app/build.gradle
+  3. Copies overlay/LandscapeControls.java into MicroActivity's package
+  4. Patches MicroActivity.java: force landscape, attach the touch overlay,
+     optionally drop the stock virtual keyboard layer.
+  5. Patches Canvas.java: always use bilinear smoothing when the game screen
+     is scaled up (the pixels are no longer blocky).
+
+Every patch fails loudly if its anchor is not found, so a changed upstream
+shows up as a clear error in the Actions log instead of a silent no-op.
+"""
+import argparse
+import os
+import re
+import shutil
+import sys
+import zipfile
+
+MARK = "landscape-port patch"
+
+
+def die(msg):
+    print("ERROR: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def read(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def safe_rel(name):
+    norm = os.path.normpath(name).replace("\\", "/")
+    if norm.startswith("/") or norm.startswith("../") or norm == "..":
+        die("unsafe path inside jar: " + name)
+    return norm
+
+
+def split_jar(j2me, jar):
+    app = os.path.join(j2me, "app")
+    if not os.path.isdir(app):
+        die("not a J2ME-Loader checkout (no app/ dir): " + j2me)
+    res_dir = os.path.join(app, "src", "midlet", "resources")
+    libs_dir = os.path.join(app, "libs")
+    os.makedirs(res_dir, exist_ok=True)
+    os.makedirs(libs_dir, exist_ok=True)
+
+    classes_jar = os.path.join(libs_dir, "game-classes.jar")
+    n_classes = n_res = 0
+    with zipfile.ZipFile(jar) as zin:
+        try:
+            manifest = zin.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+        except KeyError:
+            die("jar has no META-INF/MANIFEST.MF")
+        with zipfile.ZipFile(classes_jar, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                if info.is_dir():
+                    continue
+                name = safe_rel(info.filename)
+                if name.upper().startswith("META-INF/"):
+                    continue  # manifest handled below; signatures are useless here
+                data = zin.read(info.filename)
+                if name.endswith(".class"):
+                    zout.writestr(name, data)
+                    n_classes += 1
+                else:
+                    dest = os.path.join(res_dir, name)
+                    os.makedirs(os.path.dirname(dest) or res_dir, exist_ok=True)
+                    with open(dest, "wb") as f:
+                        f.write(data)
+                    n_res += 1
+
+    if not re.search(r"(?im)^MIDlet-Name:\s*\S", manifest):
+        die("manifest has no MIDlet-Name")
+    if not re.search(r"(?im)^MIDlet-Version:\s*\S", manifest):
+        manifest = manifest.rstrip("\r\n") + "\r\nMIDlet-Version: 1.0\r\n"
+    if not manifest.endswith("\n"):
+        manifest += "\r\n"
+    meta_dir = os.path.join(res_dir, "MIDLET-META-INF")
+    os.makedirs(meta_dir, exist_ok=True)
+    write(os.path.join(meta_dir, "MANIFEST.MF"), manifest)
+
+    print("jar split: %d classes, %d resource files" % (n_classes, n_res))
+    if n_classes == 0:
+        die("jar contains no .class files")
+
+
+def patch_gradle(j2me):
+    path = os.path.join(j2me, "app", "build.gradle")
+    src = read(path)
+    if "midletImplementation" in src and "game-classes.jar" in src:
+        print("build.gradle already patched")
+        return
+    src = src.rstrip() + (
+        "\n\n// " + MARK + ": game classes for the midlet flavor\n"
+        "dependencies {\n"
+        "    midletImplementation files('libs/game-classes.jar')\n"
+        "}\n"
+    )
+    write(path, src)
+    print("build.gradle patched")
+
+
+def patch_activity(j2me, overlay, keep_stock_vk):
+    pkg_dir = os.path.join(j2me, "app", "src", "main", "java",
+                           "javax", "microedition", "shell")
+    path = os.path.join(pkg_dir, "MicroActivity.java")
+    if not os.path.isfile(path):
+        die("MicroActivity.java not found at " + path)
+    if not os.path.isfile(overlay):
+        die("overlay not found: " + overlay)
+    shutil.copyfile(overlay, os.path.join(pkg_dir, "LandscapeControls.java"))
+
+    src = read(path)
+    if MARK in src:
+        print("MicroActivity already patched")
+        return
+
+    if "ORIENTATION_LANDSCAPE" not in src:
+        die("ORIENTATION_LANDSCAPE constant not found in MicroActivity")
+
+    # 1) always landscape (sensor landscape = both landscape directions)
+    src, n = re.subn(
+        r"(private\s+void\s+setOrientation\s*\(\s*int\s+orientation\s*\)\s*\{)",
+        lambda m: m.group(1) + "\n\t\torientation = ORIENTATION_LANDSCAPE; // " + MARK,
+        src, count=1)
+    if n != 1:
+        die("setOrientation(int) not found in MicroActivity")
+
+    # 2) attach touch overlay once the MIDlet configuration is applied
+    src, n = re.subn(
+        r"(microLoader\.applyConfiguration\(\);)",
+        lambda m: m.group(1) + "\n\t\tLandscapeControls.attach(this); // " + MARK,
+        src, count=1)
+    if n != 1:
+        die("microLoader.applyConfiguration() not found in MicroActivity")
+
+    # 3) optionally remove the stock virtual keyboard layer
+    if not keep_stock_vk:
+        src, n = re.subn(
+            r"binding\.overlayView\.addLayer\(vk\);",
+            "/* stock virtual keyboard layer disabled: " + MARK + " */",
+            src, count=1)
+        if n != 1:
+            die("overlayView.addLayer(vk) not found in MicroActivity")
+
+    write(path, src)
+    print("MicroActivity patched (keep_stock_vk=%s)" % keep_stock_vk)
+
+
+def patch_smoothing(j2me, enabled):
+    path = os.path.join(j2me, "app", "src", "main", "java",
+                        "javax", "microedition", "lcdui", "Canvas.java")
+    if not os.path.isfile(path):
+        die("Canvas.java not found at " + path)
+    src = read(path)
+    if "smoothing: " + MARK in src:
+        print("Canvas already patched")
+        return
+    if not enabled:
+        print("smoothing patch skipped")
+        return
+    # setFilterBitmap() feeds both the GL texture filter (GL_LINEAR/GL_NEAREST)
+    # and CanvasWrapper's bitmap filter; force it on regardless of the profile.
+    src, n = re.subn(
+        r"(public\s+static\s+void\s+setFilterBitmap\s*\(\s*boolean\s+filter\s*\)\s*\{\s*)"
+        r"Canvas\.filter\s*=\s*filter\s*;",
+        lambda m: m.group(1) + "Canvas.filter = true; // smoothing: " + MARK,
+        src, count=1)
+    if n != 1:
+        die("Canvas.setFilterBitmap(boolean) not found in Canvas.java")
+    write(path, src)
+    print("Canvas patched (bilinear smoothing forced on)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--j2me", required=True, help="path to J2ME-Loader checkout")
+    ap.add_argument("--jar", required=True, help="path to the game .jar")
+    ap.add_argument("--overlay", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "overlay",
+        "LandscapeControls.java"))
+    ap.add_argument("--keep-stock-vk", default="true")
+    ap.add_argument("--smooth", default="true")
+    args = ap.parse_args()
+
+    keep = str(args.keep_stock_vk).strip().lower() in ("1", "true", "yes", "y")
+    split_jar(args.j2me, args.jar)
+    patch_gradle(args.j2me)
+    patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
+    patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
+    print("prepare: OK")
+
+
+if __name__ == "__main__":
+    main()
