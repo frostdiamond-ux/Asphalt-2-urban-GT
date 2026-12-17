@@ -56,6 +56,29 @@ jobs:
           if [ -n "$SDK" ]; then "$SDKM" "platforms;android-$SDK"; fi
           if [ -n "$NDK" ]; then "$SDKM" "ndk;$NDK"; fi
 
+      - name: Perbaikan app menutup sendiri (MicroActivity)
+        run: |
+          cat > fix_micro.py <<'EOF'
+          import re, pathlib, sys
+          p = pathlib.Path("j2me-loader/app/src/main/java/javax/microedition/shell/MicroActivity.java")
+          s = p.read_text(encoding="utf-8")
+
+          def sub(pattern, repl, text):
+              new, n = re.subn(pattern, repl, text, count=1)
+              if n != 1:
+                  sys.exit("ANCHOR TIDAK KETEMU: " + pattern)
+              return new
+
+          s = sub(r'(private String appPath;)', r'\1\n\tprivate boolean configLaunched;', s)
+          s = sub(r'(Config\.startApp\(this, appName, appPath, true, arguments\);)(\s*)finish\(\);',
+                  r'\1\2configLaunched = true;\2finish();', s)
+          s = sub(r'MidletThread\.destroyApp\(\);(\s*)binding = null;',
+                  r'if (!configLaunched) {\1\tMidletThread.destroyApp();\1}\1binding = null;', s)
+          p.write_text(s, encoding="utf-8")
+          print("MicroActivity dipatch OK")
+          EOF
+          python3 fix_micro.py
+
       - name: Embed game + landscape patches
         run: |
           python3 prepare.py \
@@ -77,24 +100,6 @@ jobs:
             echo "storeFile=$GITHUB_WORKSPACE/j2me-loader/ci.keystore"
             echo "storePassword=android"
           } > j2me-loader/keystore.properties
-
-      - name: Simpan sumber untuk diagnosis
-        run: |
-          mkdir -p diag
-          grep -rn -E "killProcess|System\.exit|config\.edit|ACTION_EDIT|ConfigActivity" j2me-loader/app/src --include=*.java --include=*.kt > diag/grep.txt || true
-          for f in MicroActivity.java MicroLoader.java ConfigActivity.java ProfilesManager.java Config.java; do
-            p=$(find j2me-loader/app/src -name "$f" | head -1)
-            if [ -n "$p" ]; then cp "$p" "diag/$f"; fi
-          done
-          cp j2me-loader/app/build.gradle.kts diag/ || true
-          find j2me-loader/app/src/midlet -type f > diag/midlet-tree.txt || true
-
-      - name: Unggah sumber diagnosis
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-source
-          path: diag/
-          if-no-files-found: warn
 
       - name: Build APK
         working-directory: j2me-loader
@@ -137,9 +142,16 @@ jobs:
           x = open("ui.xml", encoding="utf-8", errors="replace").read()
           for m in re.finditer(r'<node[^>]*>', x):
               n = m.group(0)
-              t = re.search(r'text="([^"]*)"', n)
               b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
-              if t and b and t.group(1).strip().upper() in ("MULAI", "START"):
+              if not b:
+                  continue
+              vals = []
+              for k in ("text", "content-desc", "resource-id"):
+                  t = re.search(k + r'="([^"]*)"', n)
+                  if t:
+                      vals.append(t.group(1).strip().upper())
+              hit = any(v in ("MULAI", "START") or v.endswith("ACTION_START") for v in vals)
+              if hit:
                   a = list(map(int, b.groups()))
                   print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)
                   break
@@ -153,8 +165,12 @@ jobs:
           echo "PACKAGE=$PKG"
           adb logcat -c
           adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+          sleep 3
+          adb exec-out screencap -p > shot0-start.png
+          adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+          adb pull /sdcard/ui.xml ui0.xml > /dev/null 2>&1
           tapped=0
-          for i in $(seq 1 40); do
+          for i in $(seq 1 30); do
             adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
             adb pull /sdcard/ui.xml ui.xml > /dev/null 2>&1
             python3 find_tap.py > tap.txt
@@ -167,9 +183,7 @@ jobs:
             sleep 1
           done
           echo "tapped=$tapped" > tapped.txt
-          sleep 6
-          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
-          sleep 4
+          sleep 5
           adb exec-out screencap -p > shot2a.png
           sleep 10
           adb exec-out screencap -p > shot2b.png
@@ -201,6 +215,7 @@ jobs:
             apk-contents.txt
             shot*.png
             ui.xml
+            ui0.xml
             tap.txt
             tapped.txt
             ps.txt
