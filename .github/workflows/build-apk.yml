@@ -1,3 +1,20 @@
+      - name: Simpan sumber untuk diagnosis
+        run: |
+          mkdir -p diag
+          grep -rn -E "killProcess|System\.exit|config\.edit|ACTION_EDIT|ConfigActivity" j2me-loader/app/src --include=*.java --include=*.kt > diag/grep.txt || true
+          for f in MicroActivity.java MicroLoader.java ConfigActivity.java ProfilesManager.java Config.java; do
+            p=$(find j2me-loader/app/src -name "$f" | head -1)
+            if [ -n "$p" ]; then cp "$p" "diag/$f"; fi
+          done
+          cp j2me-loader/app/build.gradle.kts diag/ || true
+          find j2me-loader/app/src/midlet -type f > diag/midlet-tree.txt || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diag-source
+          path: diag/
+          if-no-files-found: warn
+          
 name: Build Asphalt Urban GT2 APK
 
 on:
