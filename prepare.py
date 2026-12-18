@@ -358,7 +358,7 @@ def split_jar(j2me, jar, engine_hooks=False):
         die("jar contains no .class files")
 
 
-def install_engine_sound(j2me, extra_java, sfx_dir):
+def install_engine_sound(j2me, extra_java, sfx_dir, with_audio=True):
     """Salin SfxHook/EngineSound (+ file java lain) dan folder sfx/ ke assets."""
     pkg_dir = os.path.join(j2me, "app", "src", "main", "java",
                            "javax", "microedition", "shell")
@@ -366,8 +366,21 @@ def install_engine_sound(j2me, extra_java, sfx_dir):
         if not os.path.isfile(f):
             die("file java tidak ada: " + f)
         shutil.copyfile(f, os.path.join(pkg_dir, os.path.basename(f)))
+    if not with_audio:
+        print("kelas java dipasang: %d (file suara dilewati)" % len(extra_java))
+        return
+    # Folder sfx/ tidak wajib: kalau tidak ada (mis. file diunggah rata ke root repo),
+    # cari .wav di folder skrip ini dan di folder kerja saat ini.
     if not os.path.isdir(sfx_dir):
-        die("folder sfx tidak ada: " + sfx_dir)
+        here = os.path.dirname(os.path.abspath(__file__))
+        for cand in (here, os.getcwd()):
+            if all(os.path.isfile(os.path.join(cand, n))
+                   for n in ("engine_car.wav", "shift.wav", "nitro.wav")):
+                print("folder sfx tidak ada, memakai file suara di: " + cand)
+                sfx_dir = cand
+                break
+        else:
+            die("folder sfx tidak ada dan engine_car.wav/shift.wav/nitro.wav tidak ada di root: " + sfx_dir)
     dest = os.path.join(j2me, "app", "src", "midlet", "assets", "sfx")
     os.makedirs(dest, exist_ok=True)
     names = sorted(x for x in os.listdir(sfx_dir) if x.lower().endswith((".wav", ".ogg", ".mp3")))
@@ -549,18 +562,20 @@ def main():
     keep = str(args.keep_stock_vk).strip().lower() in ("1", "true", "yes", "y")
     plain = str(args.plain).strip().lower() in ("1", "true", "yes", "y")
     engine = (not plain) and str(args.engine_sound).strip().lower() in ("1", "true", "yes", "y")
-    split_jar(args.j2me, args.jar, engine_hooks=engine)
+    # Hook e.y()/d.a(II) dan SfxHook/EngineSound dipasang pada SEMUA build non-plain,
+    # karena LandscapeControls memakainya untuk mendeteksi mode menu/balapan.
+    # Flag --engine-sound hanya mengatur apakah file WAV ikut dipasang (ada suara atau tidak).
+    split_jar(args.j2me, args.jar, engine_hooks=not plain)
     patch_gradle(args.j2me)
     remove_samples(args.j2me)
     if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
         print("PLAIN build: patch activity/canvas dilewati")
         print("prepare: OK")
         return
-    if engine:
-        install_engine_sound(args.j2me, [os.path.abspath(x) for x in args.extra_java],
-                             os.path.abspath(args.sfx))
-    else:
-        print("suara mesin dilewati")
+    install_engine_sound(args.j2me, [os.path.abspath(x) for x in args.extra_java],
+                         os.path.abspath(args.sfx), with_audio=engine)
+    if not engine:
+        print("suara mesin dimatikan (hook tetap aktif untuk deteksi mode kontrol)")
     patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
     patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
     patch_fill_screen(args.j2me, str(args.fill).strip().lower() in ("1", "true", "yes", "y"))
