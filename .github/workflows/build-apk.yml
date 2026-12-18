@@ -7,17 +7,21 @@ on:
         description: "Branch / tag / commit J2ME-Loader"
         default: "master"
       keep_stock_vk:
-        description: "Pertahankan tombol virtual bawaan J2ME-Loader (cadangan)"
+        description: "Pertahankan tombol virtual bawaan J2ME-Loader (cadangan, menumpuk dengan tombol kustom)"
         type: boolean
-        default: true
+        default: false
       smooth_filter:
         description: "Haluskan gambar (bilinear) saat diperbesar"
+        type: boolean
+        default: true
+      fill_screen:
+        description: "Layar penuh: regangkan game ke seluruh layar (matikan = proporsional 3:4 di tengah)"
         type: boolean
         default: true
       plain_build:
         description: "Uji: hanya embed game, tanpa patch landscape/overlay"
         type: boolean
-        default: true
+        default: false
   push:
     branches: [main, master]
 
@@ -27,9 +31,10 @@ jobs:
     timeout-minutes: 60
     env:
       J2ME_REF: ${{ github.event.inputs.j2me_ref || 'master' }}
-      KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'true' }}
+      KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'false' }}
       SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
-      PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'true' }}
+      FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'true' }}
+      PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'false' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -94,32 +99,6 @@ jobs:
           PY
           python3 fix_start.py
 
-      - name: Diagnostik loader resource (game gagal buka .pak)
-        run: |
-          {
-            echo "===== ContextHolder.getResourceAsStream ====="
-            grep -n "getResourceAsStream" -B2 -A35 j2me-loader/app/src/main/java/javax/microedition/util/ContextHolder.java || true
-            echo
-            echo "===== app/src/midlet ====="
-            ls -R j2me-loader/app/src/midlet 2>&1 | head -80
-            echo
-            echo "===== build.gradle: midlet/resources/assets ====="
-            grep -n -i "midlet\|resources\|assets\|srcDir" j2me-loader/app/build.gradle* 2>&1 | head -60
-            echo
-            echo "===== kode lain yang menyentuh res dir ====="
-            grep -rn "getResourceAsStream\|getAppDir\|getResDir\|resDir\|RES_DIR\|\"res\"" j2me-loader/app/src/main/java --include=*.java | head -60
-          } | tee diag.txt
-
-      - name: Diagnostik AppClassLoader
-        run: |
-          {
-            echo "===== AppClassLoader.java 1-160 ====="
-            sed -n '1,160p' j2me-loader/app/src/main/java/javax/microedition/shell/AppClassLoader.java
-            echo
-            echo "===== MicroLoader.java 120-210 ====="
-            sed -n '120,210p' j2me-loader/app/src/main/java/javax/microedition/shell/MicroLoader.java
-          } | tee diag2.txt
-
       - name: Embed game + landscape patches
         run: |
           python3 prepare.py \
@@ -128,6 +107,7 @@ jobs:
             --overlay LandscapeControls.java \
             --keep-stock-vk "$KEEP_STOCK_VK" \
             --smooth "$SMOOTH_FILTER" \
+            --fill "$FILL_SCREEN" \
             --plain "$PLAIN_BUILD"
 
       - name: Throwaway signing key (J2ME-Loader needs keystore.properties)
@@ -159,15 +139,6 @@ jobs:
           name: asphalt-urban-gt2-apk
           path: dist/*.apk
           if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: build-diagnostics
-          path: |
-            diag.txt
-            diag2.txt
-          if-no-files-found: warn
 
   emulator-test:
     needs: build
@@ -258,7 +229,6 @@ jobs:
           sleep 5
           adb shell "cat /data/anr/*" > threads.txt
           kill $LOGPID 2>/dev/null
-          grep -E "RESDIAG|MicroLoader|AppClassLoader" logcat-full.txt > resdiag.txt
           grep -E "AndroidRuntime|FATAL|Exception|Error|OpenGL|GLThread|j2me|midlet|microedition|System.err|Sending signal|has died" logcat-full.txt | head -c 5000000 > logcat-errors.txt
           true
           EOF
@@ -280,7 +250,6 @@ jobs:
           path: |
             logcat-full.txt
             logcat-errors.txt
-            resdiag.txt
             apk-contents.txt
             shot*.png
             ui.xml
