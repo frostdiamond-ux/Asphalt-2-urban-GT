@@ -19,6 +19,8 @@ What it does
      class loader sistem sehingga hasilnya null dan layar game hitam. Ini yang
      juga dilakukan converter J2ME-Loader pada mode biasa.
   7. Membuang contoh bawaan flavor midlet (HelloMidlet.java, sample.ext).
+  9. Suara mesin + shift: mengalihkan e.y() (frame balapan) dan d.a(II) (MIDI)
+     ke SfxHook, menyalin EngineSound/SfxHook dan sfx/ ke assets flavor midlet.
   8. Layar penuh: MicroLoader dipaksa memakai skala "regangkan ke layar" (tanpa
      bar abu-abu / letterbox) dengan latar hitam, apa pun isi profil tersimpan.
 
@@ -206,8 +208,95 @@ def rewrite_resource_calls(data):
     return bytes(head) + data[10:pool_end] + extra + bytes(rest), replaced
 
 
+# ---------------------------------------------------------------------------
+# Bytecode: alihkan satu Methodref ke method statis lain (hook suara/balapan)
+# ---------------------------------------------------------------------------
+_HOOK_OWNER = "javax/microedition/shell/SfxHook"
 
-def split_jar(j2me, jar):
+
+def redirect_methodrefs(data, redirects):
+    """redirects: list of (owner, name, desc, new_owner, new_name).
+
+    Mengubah Methodref yang cocok supaya menunjuk ke new_owner.new_name dengan
+    descriptor yang sama. Instruksi invokestatic tidak berubah. Return
+    (bytes_baru, jumlah_methodref_dialihkan).
+    """
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return data, 0
+    n = struct.unpack(">H", data[8:10])[0]
+    pos = 10
+    utf, classes, nat, mrefs = {}, {}, {}, {}
+    k = 1
+    while k < n:
+        t = data[pos]
+        pos += 1
+        if t == 1:
+            ln = struct.unpack(">H", data[pos:pos + 2])[0]
+            utf[k] = data[pos + 2:pos + 2 + ln].decode("utf-8", "replace")
+            pos += 2 + ln
+        elif t in (3, 4):
+            pos += 4
+        elif t in (5, 6):
+            pos += 8
+            k += 1
+        elif t == 7:
+            classes[k] = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+        elif t in (8, 16):
+            pos += 2
+        elif t == 12:
+            nat[k] = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+        elif t == 10:
+            mrefs[k] = pos  # posisi isi (class_index, nat_index)
+            pos += 4
+        elif t in (9, 11, 18):
+            pos += 4
+        elif t == 15:
+            pos += 3
+        else:
+            die("constant pool tag tidak dikenal: %d" % t)
+        k += 1
+    pool_end = pos
+
+    buf = bytearray(data)
+    extra = bytearray()
+    nxt = n
+    done = 0
+
+    def u8(s):
+        b = s.encode("utf-8")
+        return b"\x01" + struct.pack(">H", len(b)) + b
+
+    for owner, name, desc, new_owner, new_name in redirects:
+        hits = []
+        for idx, p in mrefs.items():
+            ci, ni = struct.unpack(">HH", data[p:p + 4])
+            if utf.get(classes.get(ci)) != owner or ni not in nat:
+                continue
+            a, b = nat[ni]
+            if utf.get(a) == name and utf.get(b) == desc:
+                hits.append(p)
+        if not hits:
+            continue
+        # entri baru: Utf8 owner, Class, Utf8 name, Utf8 desc, NameAndType
+        desc_idx = next(i for i, v in utf.items() if v == desc)
+        o_utf, o_cls, n_utf, nt = nxt, nxt + 1, nxt + 2, nxt + 3
+        extra += u8(new_owner)
+        extra += b"\x07" + struct.pack(">H", o_utf)
+        extra += u8(new_name)
+        extra += b"\x0c" + struct.pack(">HH", n_utf, desc_idx)
+        nxt += 4
+        for p in hits:
+            buf[p:p + 4] = struct.pack(">HH", o_cls, nt)
+            done += 1
+    if not done:
+        return data, 0
+    buf[8:10] = struct.pack(">H", nxt)
+    return bytes(buf[:pool_end]) + bytes(extra) + bytes(buf[pool_end:]), done
+
+
+def split_jar(j2me, jar, engine_hooks=False):
     app = os.path.join(j2me, "app")
     if not os.path.isdir(app):
         die("not a J2ME-Loader checkout (no app/ dir): " + j2me)
@@ -236,6 +325,14 @@ def split_jar(j2me, jar):
                     if rep:
                         print("bytecode ditulis ulang: %s (%d panggilan getResourceAsStream)" % (name, rep))
                         n_rewritten += rep
+                    if engine_hooks and name == "e.class":
+                        data, hooked = redirect_methodrefs(data, [
+                            ("e", "y", "()V", _HOOK_OWNER, "onRaceFrame"),
+                            ("d", "a", "(II)V", _HOOK_OWNER, "onGameSound"),
+                        ])
+                        print("hook suara/balapan dipasang di e.class: %d methodref" % hooked)
+                        if hooked != 2:
+                            die("hook e.class tidak lengkap (harusnya 2, dapat %d)" % hooked)
                     zout.writestr(name, data)
                     n_classes += 1
                 else:
@@ -259,6 +356,27 @@ def split_jar(j2me, jar):
     print("getResourceAsStream ditulis ulang: %d panggilan" % n_rewritten)
     if n_classes == 0:
         die("jar contains no .class files")
+
+
+def install_engine_sound(j2me, extra_java, sfx_dir):
+    """Salin SfxHook/EngineSound (+ file java lain) dan folder sfx/ ke assets."""
+    pkg_dir = os.path.join(j2me, "app", "src", "main", "java",
+                           "javax", "microedition", "shell")
+    for f in extra_java:
+        if not os.path.isfile(f):
+            die("file java tidak ada: " + f)
+        shutil.copyfile(f, os.path.join(pkg_dir, os.path.basename(f)))
+    if not os.path.isdir(sfx_dir):
+        die("folder sfx tidak ada: " + sfx_dir)
+    dest = os.path.join(j2me, "app", "src", "midlet", "assets", "sfx")
+    os.makedirs(dest, exist_ok=True)
+    names = sorted(x for x in os.listdir(sfx_dir) if x.lower().endswith((".wav", ".ogg", ".mp3")))
+    for x in names:
+        shutil.copyfile(os.path.join(sfx_dir, x), os.path.join(dest, x))
+    for need in ("engine_car.wav", "shift.wav", "nitro.wav"):
+        if need not in names:
+            die("sfx/" + need + " tidak ditemukan")
+    print("suara mesin dipasang: %d file di assets/sfx, %d kelas java" % (len(names), len(extra_java)))
 
 
 def patch_gradle(j2me):
@@ -419,18 +537,30 @@ def main():
     ap.add_argument("--smooth", default="true")
     ap.add_argument("--fill", default="true",
                     help="true = game memenuhi seluruh layar (diregangkan), false = tetap proporsional")
+    ap.add_argument("--engine-sound", default="true",
+                    help="true = pasang suara mesin/shift (butuh --extra-java dan --sfx)")
+    ap.add_argument("--extra-java", action="append", default=[],
+                    help="file .java tambahan untuk paket javax.microedition.shell (boleh berulang)")
+    ap.add_argument("--sfx", default="sfx", help="folder berisi engine_car.wav, shift.wav, nitro.wav")
     ap.add_argument("--plain", default="false",
                     help="true = hanya embed game, tanpa patch landscape/overlay/filter (untuk uji)")
     args = ap.parse_args()
 
     keep = str(args.keep_stock_vk).strip().lower() in ("1", "true", "yes", "y")
-    split_jar(args.j2me, args.jar)
+    plain = str(args.plain).strip().lower() in ("1", "true", "yes", "y")
+    engine = (not plain) and str(args.engine_sound).strip().lower() in ("1", "true", "yes", "y")
+    split_jar(args.j2me, args.jar, engine_hooks=engine)
     patch_gradle(args.j2me)
     remove_samples(args.j2me)
     if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
         print("PLAIN build: patch activity/canvas dilewati")
         print("prepare: OK")
         return
+    if engine:
+        install_engine_sound(args.j2me, [os.path.abspath(x) for x in args.extra_java],
+                             os.path.abspath(args.sfx))
+    else:
+        print("suara mesin dilewati")
     patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
     patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
     patch_fill_screen(args.j2me, str(args.fill).strip().lower() in ("1", "true", "yes", "y"))

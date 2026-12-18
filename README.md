@@ -1,30 +1,37 @@
 # Asphalt Urban GT2 – APK Android (landscape)
 
-APK mandiri (1 aplikasi) dari `game/Asphalt_Urban_GT2.jar`, dibangun lewat GitHub Actions
-memakai flavor `midlet` milik J2ME-Loader (Apache-2.0). Layar dikunci landscape dan ada
-tombol sentuh di sisi kiri/kanan.
+APK mandiri dari `Asphalt_Urban_GT2.jar`, dibangun lewat GitHub Actions memakai flavor
+`midlet` milik J2ME-Loader (Apache-2.0).
 
 ## Cara pakai
-1. Taruh seluruh isi folder ini di repo GitHub (branch `main`).
-2. Tab **Actions** -> *Build Asphalt Urban GT2 APK* -> **Run workflow** (atau push otomatis jalan).
-3. Setelah hijau, unduh artifact `asphalt-urban-gt2-apk`, ekstrak, pasang APK-nya.
+1. Taruh isi folder ini di repo GitHub (branch `main`). Push otomatis membangun versi penuh.
+2. Tab **Actions** -> *Build Asphalt Urban GT2 APK* -> **Run workflow** (opsi bisa diatur).
+3. Setelah hijau, unduh artifact `asphalt-urban-gt2-apk` dan pasang APK-nya.
 
-## Tombol
-- Kiri bawah: steer kiri/kanan (tombol 4 / 6). Tekan arah yang sama lagi = drift.
-- Kanan: NITRO (5), DRIFT kiri/kanan (7 / 9).
-- Kiri tengah: ▲ OK ▼ untuk navigasi menu. Pojok atas: MENU / BACK (soft key).
-- Tombol Back Android = menu opsi emulator (keluar, hide buttons, dll).
+## Layar
+Game memenuhi seluruh layar landscape (diregangkan, latar hitam). Matikan input `fill_screen`
+untuk tampilan proporsional 3:4 di tengah.
 
-## Grafik
-Gambar diperbesar dengan filter bilinear (input `smooth_filter`, default aktif), jadi piksel
-tidak kotak-kotak. Ini hanya memperhalus game 2D aslinya, bukan mengubahnya menjadi 3D.
-Kalau terasa terlalu blur, jalankan workflow dengan `smooth_filter` = false.
+## Kontrol (dua mode, otomatis)
+- **Menu**: tanpa tombol. Ketuk = pilih, geser atas/bawah/kiri/kanan = pindah pilihan,
+  ketuk pojok kiri-bawah / kanan-bawah = soft key kiri / kanan (label di layar game).
+- **Balapan**: tombol kecil muncul: kemudi kiri/kanan (4/6), NITRO (5), DRIFT (7/9),
+  MENU/BACK mungil di pojok atas.
+- Kalau mode terbalik/meleset: ketuk dua jari di area kosong untuk membalik mode.
+- Pemetaan tombol ada di `LandscapeControls.java` (array `KEYS`).
 
-## Kalau tombol baru tidak bereaksi
-Build pertama sengaja mempertahankan tombol virtual bawaan J2ME-Loader sebagai cadangan.
-Kalau tombol baru sudah jalan, jalankan workflow lagi dengan `keep_stock_vk` = false.
-Pemetaan tombol ada di `overlay/LandscapeControls.java` (array `KEYS`).
+## Suara mesin + pindah gigi
+Game aslinya tidak punya suara mesin (`SFX.pak` kosong). `EngineSound.java` memutar loop mesin
+yang nadanya naik tiap gigi, bunyi shift saat pindah gigi, dan desis nitro. `SfxHook.java`
+menyambung ke game lewat penulisan ulang bytecode (`prepare.py`).
+- File suara: folder `sfx/` (`engine_car.wav`, `engine_bike.wav`, `shift.wav`, `nitro.wav`).
+  Dibuat sendiri oleh `tools/make_sfx.py` (sintesis, tanpa hak cipta pihak lain).
+  Ganti dengan rekaman CC0/CC-BY pilihan Anda (nama sama, WAV) kalau mau lebih nyata, dan
+  catat sumber + lisensinya di `sfx/LICENSE.md`.
+- Kecepatan mesin saat ini **model waktu** (belum kecepatan asli game). Logcat tag
+  `AsphaltHook` mencetak field angka mobil pemain tiap 0,5 detik dan id suara MIDI untuk
+  menemukan variabel kecepatan asli.
+- Matikan lewat input `engine_sound`.
 
 ## Catatan
-Belum pernah dibangun/diuji di sini. Jika build gagal, kirim log step yang merah.
 File game milik Gameloft; untuk pemakaian pribadi.
