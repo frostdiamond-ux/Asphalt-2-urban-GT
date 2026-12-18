@@ -19,6 +19,8 @@ What it does
      class loader sistem sehingga hasilnya null dan layar game hitam. Ini yang
      juga dilakukan converter J2ME-Loader pada mode biasa.
   7. Membuang contoh bawaan flavor midlet (HelloMidlet.java, sample.ext).
+  8. Layar penuh: MicroLoader dipaksa memakai skala "regangkan ke layar" (tanpa
+     bar abu-abu / letterbox) dengan latar hitam, apa pun isi profil tersimpan.
 
 Every patch fails loudly if its anchor is not found, so a changed upstream
 shows up as a clear error in the Actions log instead of a silent no-op.
@@ -360,6 +362,41 @@ def patch_smoothing(j2me, enabled):
     print("Canvas patched (bilinear smoothing forced on)")
 
 
+def patch_fill_screen(j2me, enabled):
+    """Paksa canvas game memenuhi seluruh layar (skala tipe 2 = regangkan).
+
+    Dipaksa di MicroLoader.applyConfiguration(), bukan lewat nilai default
+    ProfileModel, karena profil yang sudah tersimpan dari instalasi lama
+    (tipe skala 1 = fit) tetap dipakai kalau APK dipasang menimpa.
+    """
+    path = os.path.join(j2me, "app", "src", "main", "java",
+                        "javax", "microedition", "shell", "MicroLoader.java")
+    if not os.path.isfile(path):
+        die("MicroLoader.java not found at " + path)
+    src = read(path)
+    if "fill-screen: " + MARK in src:
+        print("MicroLoader already patched")
+        return
+    if not enabled:
+        print("fill-screen patch skipped")
+        return
+    src, n = re.subn(
+        r"Canvas\.setBackgroundColor\(\s*params\.screenBackgroundColor\s*\);",
+        "Canvas.setBackgroundColor(0x000000); // fill-screen: " + MARK,
+        src, count=1)
+    if n != 1:
+        die("Canvas.setBackgroundColor(params.screenBackgroundColor) not found in MicroLoader")
+    src, n = re.subn(
+        r"Canvas\.setScale\(\s*params\.screenGravity\s*,\s*params\.screenScaleType\s*,"
+        r"\s*params\.screenScaleRatio\s*\);",
+        "Canvas.setScale(2, 2, 100); // fill-screen (stretch to full screen): " + MARK,
+        src, count=1)
+    if n != 1:
+        die("Canvas.setScale(params...) not found in MicroLoader")
+    write(path, src)
+    print("MicroLoader patched (game fills the whole screen)")
+
+
 def remove_samples(j2me):
     """Buang contoh bawaan flavor midlet supaya tidak ikut ter-build."""
     base = os.path.join(j2me, "app", "src", "midlet")
@@ -380,6 +417,8 @@ def main():
         "LandscapeControls.java"))
     ap.add_argument("--keep-stock-vk", default="true")
     ap.add_argument("--smooth", default="true")
+    ap.add_argument("--fill", default="true",
+                    help="true = game memenuhi seluruh layar (diregangkan), false = tetap proporsional")
     ap.add_argument("--plain", default="false",
                     help="true = hanya embed game, tanpa patch landscape/overlay/filter (untuk uji)")
     args = ap.parse_args()
@@ -394,6 +433,7 @@ def main():
         return
     patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
     patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
+    patch_fill_screen(args.j2me, str(args.fill).strip().lower() in ("1", "true", "yes", "y"))
     print("prepare: OK")
 
 
