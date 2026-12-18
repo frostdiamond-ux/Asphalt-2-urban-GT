@@ -296,6 +296,188 @@ def redirect_methodrefs(data, redirects):
     return bytes(buf[:pool_end]) + bytes(extra) + bytes(buf[pool_end:]), done
 
 
+# ---------------------------------------------------------------------------
+# Menu suara: hapus pertanyaan "DO YOU WANT SOUND?" di awal; jadikan baris SOUND
+# di Options (menu utama) dan menu jeda sebagai pilihan 4 tingkat; teks About.
+#
+#   e.jI (flag suara milik game, disimpan di RMS "Asphalt2")  ->  0..3
+#     0 = OFF   1 = MUSIC   2 = MUSIC+SFX   3 = ALL+CAR (musik + sfx + suara mesin)
+#
+# Semua perubahan bytecode berukuran sama (tanpa menggeser offset) dan diperiksa
+# terhadap byte aslinya; kalau jar-nya berbeda, build berhenti dengan pesan jelas.
+# Label tampil dari TEXT.pak (diubah di bawah) -- sesuaikan di sini bila terlalu panjang.
+# ---------------------------------------------------------------------------
+SOUND_LABELS_MAIN = ["OFF", "MUSIC", "MUSIC+SFX", "ALL+CAR"]            # Options utama
+SOUND_LABELS_PAUSE = ["<OFF>", "<MUSIC>", "<MUSIC+SFX>", "<ALL+CAR>"]   # menu jeda
+SOUND_DEFAULT = 2   # nilai awal bila belum ada pengaturan tersimpan (MUSIC+SFX)
+# 4 slot terakhir About (sebelumnya baris kosong); huruf besar saja (font game tanpa huruf kecil)
+ABOUT_LINES = [
+    "\n",
+    " --ANDROID PORT-- ",
+    "PORT ANDROID BY : FIQ STUDIO",
+    "IG : @FIQQ_GOD",
+]
+
+
+def _class_info(data):
+    """Return (utf, fieldrefs, methods). methods: list of (name, desc, code_abs_start, code_len)."""
+    n = struct.unpack(">H", data[8:10])[0]
+    pos = 10
+    utf, classes, nat, frefs = {}, {}, {}, {}
+    k = 1
+    while k < n:
+        t = data[pos]
+        pos += 1
+        if t == 1:
+            ln = struct.unpack(">H", data[pos:pos + 2])[0]
+            utf[k] = data[pos + 2:pos + 2 + ln].decode("utf-8", "replace")
+            pos += 2 + ln
+        elif t in (3, 4):
+            pos += 4
+        elif t in (5, 6):
+            pos += 8
+            k += 1
+        elif t == 7:
+            classes[k] = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+        elif t in (8, 16):
+            pos += 2
+        elif t == 12:
+            nat[k] = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+        elif t == 9:
+            frefs[k] = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+        elif t in (10, 11, 18):
+            pos += 4
+        elif t == 15:
+            pos += 3
+        else:
+            die("constant pool tag tidak dikenal: %d" % t)
+        k += 1
+    fieldrefs = {}
+    for idx, (ci, ni) in frefs.items():
+        if ni in nat:
+            fieldrefs[idx] = (utf.get(classes.get(ci)), utf.get(nat[ni][0]), utf.get(nat[ni][1]))
+    p = pos + 6
+    p += 2 + 2 * struct.unpack(">H", data[p:p + 2])[0]
+
+    def skip_attrs(p):
+        c = struct.unpack(">H", data[p:p + 2])[0]
+        p += 2
+        for _ in range(c):
+            p += 6 + struct.unpack(">I", data[p + 2:p + 6])[0]
+        return p
+
+    fc = struct.unpack(">H", data[p:p + 2])[0]
+    p += 2
+    for _ in range(fc):
+        p = skip_attrs(p + 6)
+    mc = struct.unpack(">H", data[p:p + 2])[0]
+    p += 2
+    methods = []
+    for _ in range(mc):
+        _acc, ni, di = struct.unpack(">HHH", data[p:p + 6])
+        p += 6
+        ac = struct.unpack(">H", data[p:p + 2])[0]
+        p += 2
+        for _ in range(ac):
+            an = struct.unpack(">H", data[p:p + 2])[0]
+            ln = struct.unpack(">I", data[p + 2:p + 6])[0]
+            if utf.get(an) == "Code":
+                cl = struct.unpack(">I", data[p + 6 + 4:p + 6 + 8])[0]
+                methods.append((utf.get(ni), utf.get(di), p + 6 + 8, cl))
+            p += 6 + ln
+    return utf, fieldrefs, methods
+
+
+def patch_sound_menu(data):
+    utf, fieldrefs, methods = _class_info(data)
+    b = bytearray(data)
+
+    def code_of(name, desc):
+        for m in methods:
+            if m[0] == name and m[1] == desc:
+                return m[2], m[3]
+        die("method %s%s tidak ada di e.class" % (name, desc))
+
+    zs, zl = code_of("z", "()V")
+
+    def edit(off, old, new, what):
+        if off + len(old) > zl or bytes(b[zs + off:zs + off + len(old)]) != old:
+            die("e.z()+%d tidak cocok untuk '%s' (jar berbeda dari yang diharapkan)" % (off, what))
+        b[zs + off:zs + off + len(new)] = new
+
+    # 1) lewati layar "DO YOU WANT SOUND?": goto 987 -> goto 1237 (lompat ke setelah jI diisi)
+    edit(932, bytes([0xa7, 0x00, 0x37]), bytes([0xa7, 0x01, 0x31]), "lewati pertanyaan suara")
+    # 2) Options utama, baris SOUND: gambar nilai dari teks 19..22 (indeks 5..8 / sorot 16..19)
+    edit(9711, bytes([0x10, 0x0e]), bytes([0x10, 0x10]), "gambar sorot SOUND")
+    edit(9716, bytes([0x06]), bytes([0x08]), "gambar biasa SOUND")
+    # 3) putaran nilai 0..3 (kiri dari 0 -> 3, kanan dari 3 -> 0) di Options utama
+    edit(10095, bytes([0x04]), bytes([0x06]), "kiri Options")
+    edit(10113, bytes([0x04]), bytes([0x06]), "kanan Options")
+    # 4) menu jeda: teks nilai SOUND dari string 83.. (ditambahkan di TEXT.pak grup 2)
+    edit(23269, bytes([0x10, 0x0b]), bytes([0x10, 0x53]), "teks SOUND menu jeda")
+    edit(23519, bytes([0x04]), bytes([0x06]), "kiri menu jeda")
+    edit(23537, bytes([0x04]), bytes([0x06]), "kanan menu jeda")
+
+    # 5) nilai awal jI di konstruktor: iconst_1; putstatic e.jI -> iconst_<SOUND_DEFAULT>
+    jref = [i for i, f in fieldrefs.items() if f == ("e", "j", "I")]   # nama field "j" bertipe int (ada juga "j" bertipe boolean)
+    if len(jref) != 1:
+        die("field e.j:I (flag suara) tidak ditemukan")
+    ins, il = code_of("<init>", "()V")
+    pat = bytes([0x04, 0xb3]) + struct.pack(">H", jref[0])
+    code = bytes(b[ins:ins + il])
+    if code.count(pat) != 1:
+        die("pola 'iconst_1; putstatic e.jI' di konstruktor tidak unik (%d)" % code.count(pat))
+    b[ins + code.index(pat)] = 0x03 + SOUND_DEFAULT   # iconst_0..iconst_5
+    return bytes(b)
+
+
+def patch_text_pak(data):
+    nl = struct.unpack("<H", data[0:2])[0]
+    if nl != 4:
+        die("format TEXT.pak tidak dikenal (jumlah blok %d)" % nl)
+    offs = [struct.unpack("<I", data[2 + 4 * i:6 + 4 * i])[0] for i in range(nl)]
+    base = 2 + 4 * nl
+    groups, pos = [], base
+    for g in range(3):
+        p = base + offs[g]
+        cnt = struct.unpack("<H", data[p:p + 2])[0]
+        p += 2
+        items = []
+        for _ in range(cnt):
+            ln = struct.unpack("<H", data[p:p + 2])[0]
+            items.append(data[p + 2:p + 2 + ln])
+            p += 2 + ln
+        groups.append(items)
+        pos = p
+    tail = data[pos:]
+    if pos != base + offs[3]:
+        die("TEXT.pak: akhir blok 2 tidak sesuai tabel offset")
+    g0, g1, g2 = groups
+    if len(g0) != 194 or g0[15] != b"SOUND:" or g0[20] != b"LOW" or g0[22] != b"LOUD":
+        die("TEXT.pak grup 0 berbeda dari yang diharapkan")
+    if len(g1) != 97 or g1[96] != b"BACK" or g1[92:96] != [b"\n"] * 4:
+        die("TEXT.pak grup 1 (About) berbeda dari yang diharapkan")
+    if len(g2) != 83 or g2[3] != b"SOUND:" or g2[11] != b"< OFF >":
+        die("TEXT.pak grup 2 (menu jeda) berbeda dari yang diharapkan")
+    for i, lab in enumerate(SOUND_LABELS_MAIN):          # teks 19..22 -> gambar nilai SOUND
+        g0[19 + i] = lab.encode("latin1")
+    for i, ln in enumerate(ABOUT_LINES):                # 4 slot terakhir About
+        g1[92 + i] = ln.encode("latin1")
+    g2.extend(lab.encode("latin1") for lab in SOUND_LABELS_PAUSE)   # indeks 83..86
+
+    def pack(items):
+        return struct.pack("<H", len(items)) + b"".join(struct.pack("<H", len(x)) + x for x in items)
+
+    blobs = [pack(g0), pack(g1), pack(g2)]
+    offsets = [0, len(blobs[0]), len(blobs[0]) + len(blobs[1]),
+               len(blobs[0]) + len(blobs[1]) + len(blobs[2])]
+    head = struct.pack("<H", 4) + b"".join(struct.pack("<I", o) for o in offsets)
+    return head + b"".join(blobs) + tail
+
+
 def split_jar(j2me, jar, engine_hooks=False):
     app = os.path.join(j2me, "app")
     if not os.path.isdir(app):
@@ -333,9 +515,14 @@ def split_jar(j2me, jar, engine_hooks=False):
                         print("hook suara/balapan dipasang di e.class: %d methodref" % hooked)
                         if hooked != 2:
                             die("hook e.class tidak lengkap (harusnya 2, dapat %d)" % hooked)
+                        data = patch_sound_menu(data)
+                        print("menu suara dipasang: pertanyaan awal dilewati, SOUND 4 tingkat (Options + jeda)")
                     zout.writestr(name, data)
                     n_classes += 1
                 else:
+                    if engine_hooks and name == "TEXT.pak":
+                        data = patch_text_pak(data)
+                        print("TEXT.pak: label SOUND, teks About, string menu jeda diperbarui")
                     dest = os.path.join(res_dir, name)
                     os.makedirs(os.path.dirname(dest) or res_dir, exist_ok=True)
                     with open(dest, "wb") as f:

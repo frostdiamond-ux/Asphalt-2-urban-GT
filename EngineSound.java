@@ -59,6 +59,47 @@ public final class EngineSound {
     private EngineSound() {
     }
 
+    private static java.lang.reflect.Field modeField;
+    private static boolean modeSearched;
+
+    /**
+     * Flag suara milik game (field statis int "j" di kelas e; ada juga field boolean "j",
+     * jadi dipilih berdasarkan tipe). Diatur dari menu Options / menu jeda:
+     * 0 = OFF, 1 = MUSIC, 2 = MUSIC+SFX, 3 = ALL+CAR (musik + sfx + suara kendaraan).
+     */
+    public static int soundMode() {
+        try {
+            if (!modeSearched) {
+                modeSearched = true;
+                for (java.lang.reflect.Field f : Class.forName("e").getDeclaredFields()) {
+                    if (f.getName().equals("j") && f.getType() == int.class
+                            && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        modeField = f;
+                        break;
+                    }
+                }
+                Log.d(TAG, "field mode suara: " + modeField);
+            }
+            if (modeField != null) {
+                return modeField.getInt(null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "soundMode", t);
+        }
+        return 2;
+    }
+
+    /** sfx tambahan (nitro): MUSIC+SFX ke atas. */
+    private static boolean sfxOn() {
+        return soundMode() >= 2;
+    }
+
+    /** suara kendaraan (mesin + pindah gigi, masih prototype): hanya ALL+CAR. */
+    private static boolean engineOn() {
+        return soundMode() >= 3;
+    }
+
     public static void init(Context ctx) {
         if (started) {
             return;
@@ -105,7 +146,7 @@ public final class EngineSound {
 
     /** dari tombol NITRO. */
     public static void setNitro(boolean down) {
-        if (down && !nitroHeld && racing && loaded && idNitro != 0) {
+        if (down && !nitroHeld && racing && loaded && idNitro != 0 && sfxOn()) {
             pool.play(idNitro, 0.8f, 0.8f, 2, 0, 1f);
         }
         nitroHeld = down;
@@ -130,6 +171,12 @@ public final class EngineSound {
             } else {
                 stopEngine();
             }
+        }
+        if (stream != 0 && !engineOn()) {
+            stopEngine();   // mode diturunkan dari menu jeda saat balapan
+        }
+        if (racing && stream == 0 && loaded) {
+            startEngine();  // SoundPool.load asinkron: play() gagal (0) sampai sampel siap, coba lagi
         }
         if (!racing || stream == 0 || !loaded) {
             lastTick = now;
@@ -171,7 +218,7 @@ public final class EngineSound {
     }
 
     private static void startEngine() {
-        if (!loaded || idEngine == 0 || stream != 0) {
+        if (!loaded || idEngine == 0 || stream != 0 || !engineOn()) {
             return;
         }
         stream = pool.play(idEngine, 0.3f, 0.3f, 1, -1, 0.7f);
