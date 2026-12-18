@@ -13,8 +13,11 @@ What it does
   5. Patches Canvas.java: always use bilinear smoothing when the game screen
      is scaled up (the pixels are no longer blocky).
 
-  6. Diagnostik: MicroLoader mencatat (tag RESDIAG) apakah resource .pak ketemu
-     lewat getResourceAsStream. Dijalankan juga pada --plain.
+  6. Menulis ulang bytecode game: Class.getResourceAsStream(String) diganti
+     ContextHolder.getResourceAsStream(Class, String). Game J2ME sering memakai
+     "".getClass().getResourceAsStream(...); di Android String.class dimuat oleh
+     class loader sistem sehingga hasilnya null dan layar game hitam. Ini yang
+     juga dilakukan converter J2ME-Loader pada mode biasa.
   7. Membuang contoh bawaan flavor midlet (HelloMidlet.java, sample.ext).
 
 Every patch fails loudly if its anchor is not found, so a changed upstream
@@ -52,6 +55,156 @@ def safe_rel(name):
     return norm
 
 
+# ---------------------------------------------------------------------------
+# Bytecode rewrite: Class.getResourceAsStream -> ContextHolder.getResourceAsStream
+# ---------------------------------------------------------------------------
+import struct
+
+_OLD_OWNER = "java/lang/Class"
+_OLD_NAME = "getResourceAsStream"
+_OLD_DESC = "(Ljava/lang/String;)Ljava/io/InputStream;"
+_NEW_OWNER = "javax/microedition/util/ContextHolder"
+_NEW_DESC = "(Ljava/lang/Class;Ljava/lang/String;)Ljava/io/InputStream;"
+
+
+def _insn_len(code, i):
+    o = code[i]
+    if o in (0x10, 0x12, 0xbc, 0xa9) or 0x15 <= o <= 0x19 or 0x36 <= o <= 0x3a:
+        return 2
+    if o in (0x11, 0x13, 0x14, 0x84, 0xbb, 0xbd, 0xc0, 0xc1, 0xc6, 0xc7) \
+            or 0x99 <= o <= 0xa8 or 0xb2 <= o <= 0xb8:
+        return 3
+    if o in (0xb9, 0xba, 0xc8, 0xc9):
+        return 5
+    if o == 0xc5:
+        return 4
+    if o == 0xc4:
+        return 6 if code[i + 1] == 0x84 else 4
+    if o == 0xaa:
+        j = (i + 4) & ~3
+        lo, hi = struct.unpack(">ii", code[j + 4:j + 12])
+        return j + 12 + 4 * (hi - lo + 1) - i
+    if o == 0xab:
+        j = (i + 4) & ~3
+        n = struct.unpack(">i", code[j + 4:j + 8])[0]
+        return j + 8 + 8 * n - i
+    return 1
+
+
+def rewrite_resource_calls(data):
+    """Return (new_bytes, n_replaced). Class files without the call come back unchanged."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return data, 0
+    n = struct.unpack(">H", data[8:10])[0]
+    pos = 10
+    utf = {}
+    classes = {}
+    nat = {}
+    mrefs = {}
+    k = 1
+    while k < n:
+        t = data[pos]
+        pos += 1
+        if t == 1:
+            ln = struct.unpack(">H", data[pos:pos + 2])[0]
+            utf[k] = data[pos + 2:pos + 2 + ln].decode("utf-8", "replace")
+            pos += 2 + ln
+        elif t in (3, 4):
+            pos += 4
+        elif t in (5, 6):
+            pos += 8
+            k += 1
+        elif t == 7:
+            classes[k] = struct.unpack(">H", data[pos:pos + 2])[0]
+            pos += 2
+        elif t in (8, 16):
+            pos += 2
+        elif t == 12:
+            nat[k] = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+        elif t == 10:
+            mrefs[k] = struct.unpack(">HH", data[pos:pos + 4])
+            pos += 4
+        elif t in (9, 11, 18):
+            pos += 4
+        elif t == 15:
+            pos += 3
+        else:
+            die("constant pool tag tidak dikenal: %d" % t)
+        k += 1
+    pool_end = pos
+
+    targets = set()
+    for idx, (ci, ni) in mrefs.items():
+        if utf.get(classes.get(ci)) != _OLD_OWNER or ni not in nat:
+            continue
+        a, b = nat[ni]
+        if utf.get(a) == _OLD_NAME and utf.get(b) == _OLD_DESC:
+            targets.add(idx)
+    if not targets:
+        return data, 0
+
+    def u8(s):
+        b = s.encode("utf-8")
+        return b"\x01" + struct.pack(">H", len(b)) + b
+
+    base = n
+    extra = (u8(_NEW_OWNER)                                  # base
+             + b"\x07" + struct.pack(">H", base)             # base+1  Class
+             + u8(_OLD_NAME)                                 # base+2
+             + u8(_NEW_DESC)                                 # base+3
+             + b"\x0c" + struct.pack(">HH", base + 2, base + 3)   # base+4 NameAndType
+             + b"\x0a" + struct.pack(">HH", base + 1, base + 4))  # base+5 Methodref
+    new_ref = base + 5
+
+    rest = bytearray(data[pool_end:])
+    p = 6  # access, this, super
+    ic = struct.unpack(">H", rest[p:p + 2])[0]
+    p += 2 + 2 * ic
+
+    def skip_attrs(p):
+        c = struct.unpack(">H", rest[p:p + 2])[0]
+        p += 2
+        for _ in range(c):
+            ln = struct.unpack(">I", rest[p + 2:p + 6])[0]
+            p += 6 + ln
+        return p
+
+    fc = struct.unpack(">H", rest[p:p + 2])[0]
+    p += 2
+    for _ in range(fc):
+        p = skip_attrs(p + 6)
+    mc = struct.unpack(">H", rest[p:p + 2])[0]
+    p += 2
+    replaced = 0
+    for _ in range(mc):
+        p += 6
+        ac = struct.unpack(">H", rest[p:p + 2])[0]
+        p += 2
+        for _ in range(ac):
+            ni = struct.unpack(">H", rest[p:p + 2])[0]
+            ln = struct.unpack(">I", rest[p + 2:p + 6])[0]
+            body = p + 6
+            if utf.get(ni) == "Code":
+                cl = struct.unpack(">I", rest[body + 4:body + 8])[0]
+                cs = body + 8
+                code = bytes(rest[cs:cs + cl])
+                i = 0
+                while i < cl:
+                    if rest[cs + i] == 0xb6 and \
+                            struct.unpack(">H", rest[cs + i + 1:cs + i + 3])[0] in targets:
+                        rest[cs + i] = 0xb8  # invokestatic, same length
+                        rest[cs + i + 1:cs + i + 3] = struct.pack(">H", new_ref)
+                        replaced += 1
+                    i += _insn_len(code, i)
+            p = body + ln
+
+    head = bytearray(data[:10])
+    head[8:10] = struct.pack(">H", n + 6)
+    return bytes(head) + data[10:pool_end] + extra + bytes(rest), replaced
+
+
+
 def split_jar(j2me, jar):
     app = os.path.join(j2me, "app")
     if not os.path.isdir(app):
@@ -62,7 +215,7 @@ def split_jar(j2me, jar):
     os.makedirs(libs_dir, exist_ok=True)
 
     classes_jar = os.path.join(libs_dir, "game-classes.jar")
-    n_classes = n_res = 0
+    n_classes = n_res = n_rewritten = 0
     with zipfile.ZipFile(jar) as zin:
         try:
             manifest = zin.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
@@ -77,6 +230,10 @@ def split_jar(j2me, jar):
                     continue  # manifest handled below; signatures are useless here
                 data = zin.read(info.filename)
                 if name.endswith(".class"):
+                    data, rep = rewrite_resource_calls(data)
+                    if rep:
+                        print("bytecode ditulis ulang: %s (%d panggilan getResourceAsStream)" % (name, rep))
+                        n_rewritten += rep
                     zout.writestr(name, data)
                     n_classes += 1
                 else:
@@ -97,6 +254,7 @@ def split_jar(j2me, jar):
     write(os.path.join(meta_dir, "MANIFEST.MF"), manifest)
 
     print("jar split: %d classes, %d resource files" % (n_classes, n_res))
+    print("getResourceAsStream ditulis ulang: %d panggilan" % n_rewritten)
     if n_classes == 0:
         die("jar contains no .class files")
 
@@ -213,68 +371,6 @@ def remove_samples(j2me):
             print("contoh bawaan dibuang: " + rel)
 
 
-def patch_res_diag(j2me):
-    """Diagnostik runtime (tag RESDIAG): bandingkan getResourceAsStream dari kelas
-    MicroLoader vs kelas game (e, cMIDlet), di thread utama dan thread lain."""
-    path = os.path.join(j2me, "app", "src", "main", "java",
-                        "javax", "microedition", "shell", "MicroLoader.java")
-    if not os.path.isfile(path):
-        die("MicroLoader.java not found at " + path)
-    src = read(path)
-    if "res-diag: " + MARK in src:
-        print("MicroLoader already patched")
-        return
-    anchor = re.compile(
-        r'(\}\s*else\s*\{\s*)'
-        r'(try\s*\(InputStream\s+stream\s*=\s*getClass\(\)\.getResourceAsStream'
-        r'\("/MIDLET-META-INF/MANIFEST\.MF"\)\)\s*\{)')
-    java = r"""// res-diag: __MARK__
-			final String[] rdNames = {"/MIDLET-META-INF/MANIFEST.MF", "/CAR.pak", "/BGM.pak", "/dummy.hdp"};
-			final Class<?>[] rdCls = new Class<?>[3];
-			rdCls[0] = getClass();
-			try {
-				rdCls[1] = Class.forName("e", false, getClass().getClassLoader());
-			} catch (Throwable t) {
-				Log.w("RESDIAG", "forName(e) gagal: " + t);
-			}
-			try {
-				rdCls[2] = Class.forName("cMIDlet", false, getClass().getClassLoader());
-			} catch (Throwable t) {
-				Log.w("RESDIAG", "forName(cMIDlet) gagal: " + t);
-			}
-			Runnable rdRun = new Runnable() {
-				@Override
-				public void run() {
-					for (Class<?> rc : rdCls) {
-						if (rc == null) continue;
-						ClassLoader rl = rc.getClassLoader();
-						for (String rn : rdNames) {
-							try (InputStream ds = rc.getResourceAsStream(rn)) {
-								Log.w("RESDIAG", Thread.currentThread().getName() + " | " + rc.getName()
-										+ " | " + rn + " -> " + (ds == null ? "NULL" : "ok avail=" + ds.available())
-										+ " | loader#" + System.identityHashCode(rl));
-							} catch (Throwable t) {
-								Log.w("RESDIAG", rc.getName() + " " + rn + " EXC " + t);
-							}
-						}
-					}
-				}
-			};
-			rdRun.run();
-			Thread rdThread = new Thread(rdRun, "resdiag-thread");
-			rdThread.start();
-			try {
-				rdThread.join(3000);
-			} catch (Throwable ignored) {
-			}
-			""".replace("__MARK__", MARK)
-    src, n = anchor.subn(lambda m: m.group(1) + java + m.group(2), src, count=1)
-    if n != 1:
-        die("blok else{ try(getResourceAsStream MANIFEST) } tidak ditemukan di MicroLoader")
-    write(path, src)
-    print("MicroLoader patched (RESDIAG logging)")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--j2me", required=True, help="path to J2ME-Loader checkout")
@@ -292,7 +388,6 @@ def main():
     split_jar(args.j2me, args.jar)
     patch_gradle(args.j2me)
     remove_samples(args.j2me)
-    patch_res_diag(args.j2me)
     if str(args.plain).strip().lower() in ("1", "true", "yes", "y"):
         print("PLAIN build: patch activity/canvas dilewati")
         print("prepare: OK")
