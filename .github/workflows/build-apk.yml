@@ -18,6 +18,10 @@ on:
         description: "Layar penuh: regangkan game ke seluruh layar (matikan = proporsional 3:4 di tengah)"
         type: boolean
         default: true
+      engine_sound:
+        description: "Pasang suara mesin + bunyi pindah gigi + nitro (sfx/)"
+        type: boolean
+        default: true
       plain_build:
         description: "Uji: hanya embed game, tanpa patch landscape/overlay"
         type: boolean
@@ -34,6 +38,7 @@ jobs:
       KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'false' }}
       SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
       FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'true' }}
+      ENGINE_SOUND: ${{ github.event.inputs.engine_sound || 'true' }}
       PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'false' }}
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +110,10 @@ jobs:
             --j2me j2me-loader \
             --jar Asphalt_Urban_GT2.jar \
             --overlay LandscapeControls.java \
+            --extra-java SfxHook.java \
+            --extra-java EngineSound.java \
+            --sfx sfx \
+            --engine-sound "$ENGINE_SOUND" \
             --keep-stock-vk "$KEEP_STOCK_VK" \
             --smooth "$SMOOTH_FILTER" \
             --fill "$FILL_SCREEN" \
