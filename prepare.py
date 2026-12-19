@@ -744,7 +744,7 @@ def main():
         "LandscapeControls.java"))
     ap.add_argument("--keep-stock-vk", default="true")
     ap.add_argument("--smooth", default="true")
-    ap.add_argument("--fill", default="false",
+    ap.add_argument("--fill", default="true",
                     help="true = game memenuhi seluruh layar (diregangkan), false = tetap proporsional")
     ap.add_argument("--engine-sound", default="true",
                     help="true = pasang suara mesin/shift (butuh --extra-java dan --sfx)")

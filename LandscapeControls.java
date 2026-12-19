@@ -39,7 +39,7 @@ import java.util.Arrays;
 public final class LandscapeControls extends View {
 
     /** diisi oleh prepare.py (--fill). */
-    private static final boolean FILL_SCREEN = false;
+    private static final boolean FILL_SCREEN = true;
 
     // ---- tombol balapan ---------------------------------------------------
     private static final int STEER_L = 0;
