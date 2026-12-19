@@ -15,9 +15,9 @@ on:
         type: boolean
         default: true
       fill_screen:
-        description: "Layar penuh: regangkan game ke seluruh layar (matikan = proporsional 3:4 di tengah)"
+        description: "Regangkan game ke seluruh layar (terlihat gepeng). Matikan = proporsional 3:4 di tengah, tombol di samping"
         type: boolean
-        default: true
+        default: false
       engine_sound:
         description: "Pasang suara mesin + bunyi pindah gigi + nitro (sfx/)"
         type: boolean
@@ -37,7 +37,7 @@ jobs:
       J2ME_REF: ${{ github.event.inputs.j2me_ref || 'master' }}
       KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'false' }}
       SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
-      FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'true' }}
+      FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'false' }}
       ENGINE_SOUND: ${{ github.event.inputs.engine_sound || 'true' }}
       PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'false' }}
     steps:
@@ -227,10 +227,22 @@ jobs:
           adb exec-out screencap -p > shot2b.png
           sleep 10
           adb exec-out screencap -p > shot2c.png
-          # tekan OK, lihat apakah layar game berubah
-          adb shell input keyevent KEYCODE_DPAD_CENTER
-          sleep 5
-          adb exec-out screencap -p > shot3-after-ok.png
+          # tes SENTUHAN nyata: di mode menu, ketuk tengah layar = OK (overlay -> DPAD_CENTER).
+          # Ukuran layar diambil dari screenshot (landscape), bukan dari `wm size`.
+          read -r SW SH < <(python3 -c "import struct;d=open('shot2c.png','rb').read(24);print(*struct.unpack('>II',d[16:24]))")
+          echo "layar ${SW}x${SH}" > touch-test.txt
+          for n in a b c d; do
+            # ketuk 2x cepat = OK (ketuk 1x = pindah ke bawah, tertunda 280 ms)
+            adb shell "input tap $((SW / 2)) $((SH / 2)); input tap $((SW / 2)) $((SH / 2))"
+            echo "ketuk 2x tengah ($((SW / 2)),$((SH / 2))) -> shot4$n" >> touch-test.txt
+            sleep 6
+            adb exec-out screencap -p > shot4$n.png
+          done
+          # tes geser (menu): geser ke bawah lalu ke atas
+          adb shell input swipe $((SW / 2)) $((SH / 3)) $((SW / 2)) $((SH * 2 / 3)) 200
+          sleep 2
+          adb exec-out screencap -p > shot5-swipe.png
+          cp shot4d.png shot3-after-ok.png
           adb shell ps -A | grep androidlet > ps.txt
           # dump semua thread: menunjukkan game macet di baris mana
           APPPID=$(adb shell pidof "$PKG" | tr -d '\r')
@@ -265,6 +277,7 @@ jobs:
             ui0.xml
             tap.txt
             tapped.txt
+            touch-test.txt
             ps.txt
             threads.txt
           if-no-files-found: warn
