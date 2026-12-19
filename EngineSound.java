@@ -90,6 +90,35 @@ public final class EngineSound {
         return 2;
     }
 
+    private static java.lang.reflect.Field stateField;
+    private static boolean stateSearched;
+    /** state game saat balapan (e.bQ == 46); 47 = menu jeda, 45 = hitung mundur. */
+    private static final int STATE_RACE = 46;
+
+    /** nilai state game (field statis int "bQ" di kelas e), atau -1 bila tidak ketemu. */
+    public static int gameState() {
+        try {
+            if (!stateSearched) {
+                stateSearched = true;
+                for (java.lang.reflect.Field f : Class.forName("e").getDeclaredFields()) {
+                    if (f.getName().equals("bQ") && f.getType() == int.class
+                            && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        stateField = f;
+                        break;
+                    }
+                }
+                Log.d(TAG, "field state game: " + stateField);
+            }
+            if (stateField != null) {
+                return stateField.getInt(null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "gameState", t);
+        }
+        return -1;
+    }
+
     /** sfx tambahan (nitro): MUSIC+SFX ke atas. */
     private static boolean sfxOn() {
         return soundMode() >= 2;
@@ -159,7 +188,8 @@ public final class EngineSound {
 
     private static void tick() {
         long now = SystemClock.uptimeMillis();
-        boolean r = now - lastFrame < FRAME_TIMEOUT_MS;
+        int st = gameState();   // e.y() juga dipanggil saat jeda (state 47), jadi cek state juga
+        boolean r = now - lastFrame < FRAME_TIMEOUT_MS && (st < 0 || st == STATE_RACE);
         if (r != racing) {
             racing = r;
             Log.d(TAG, "racing=" + r);

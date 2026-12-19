@@ -608,7 +608,7 @@ def patch_gradle(j2me):
     print(os.path.basename(path) + " patched")
 
 
-def patch_activity(j2me, overlay, keep_stock_vk):
+def patch_activity(j2me, overlay, keep_stock_vk, fill=False):
     pkg_dir = os.path.join(j2me, "app", "src", "main", "java",
                            "javax", "microedition", "shell")
     path = os.path.join(pkg_dir, "MicroActivity.java")
@@ -616,7 +616,12 @@ def patch_activity(j2me, overlay, keep_stock_vk):
         die("MicroActivity.java not found at " + path)
     if not os.path.isfile(overlay):
         die("overlay not found: " + overlay)
-    shutil.copyfile(overlay, os.path.join(pkg_dir, "LandscapeControls.java"))
+    ov = read(overlay)
+    ov, n = re.subn(r"FILL_SCREEN\s*=\s*(?:true|false);",
+                    "FILL_SCREEN = %s;" % ("true" if fill else "false"), ov, count=1)
+    if n != 1:
+        die("token FILL_SCREEN tidak ditemukan di " + overlay)
+    write(os.path.join(pkg_dir, "LandscapeControls.java"), ov)
 
     src = read(path)
     if MARK in src:
@@ -681,11 +686,13 @@ def patch_smoothing(j2me, enabled):
 
 
 def patch_fill_screen(j2me, enabled):
-    """Paksa canvas game memenuhi seluruh layar (skala tipe 2 = regangkan).
+    """Atur skala canvas game di MicroLoader.applyConfiguration().
 
-    Dipaksa di MicroLoader.applyConfiguration(), bukan lewat nilai default
-    ProfileModel, karena profil yang sudah tersimpan dari instalasi lama
-    (tipe skala 1 = fit) tetap dipakai kalau APK dipasang menimpa.
+    enabled=True  -> skala tipe 2 = regangkan memenuhi layar (game tampak gepeng di landscape)
+    enabled=False -> skala tipe 1 = fit proporsional 3:4, di tengah layar (tidak gepeng);
+                     tombol sentuh ditaruh di ruang kosong kiri/kanan.
+    Dipaksa di sini (bukan lewat default ProfileModel) karena profil lama yang sudah
+    tersimpan tetap dipakai kalau APK dipasang menimpa.
     """
     path = os.path.join(j2me, "app", "src", "main", "java",
                         "javax", "microedition", "shell", "MicroLoader.java")
@@ -695,24 +702,26 @@ def patch_fill_screen(j2me, enabled):
     if "fill-screen: " + MARK in src:
         print("MicroLoader already patched")
         return
-    if not enabled:
-        print("fill-screen patch skipped")
-        return
     src, n = re.subn(
         r"Canvas\.setBackgroundColor\(\s*params\.screenBackgroundColor\s*\);",
         "Canvas.setBackgroundColor(0x000000); // fill-screen: " + MARK,
         src, count=1)
     if n != 1:
         die("Canvas.setBackgroundColor(params.screenBackgroundColor) not found in MicroLoader")
+    if enabled:
+        repl = "Canvas.setScale(2, 2, 100); // fill-screen (stretch to full screen): "
+    else:
+        repl = "Canvas.setScale(params.screenGravity, 1, 100); // fit (proporsional): "
     src, n = re.subn(
         r"Canvas\.setScale\(\s*params\.screenGravity\s*,\s*params\.screenScaleType\s*,"
         r"\s*params\.screenScaleRatio\s*\);",
-        "Canvas.setScale(2, 2, 100); // fill-screen (stretch to full screen): " + MARK,
+        lambda m: repl + MARK,
         src, count=1)
     if n != 1:
         die("Canvas.setScale(params...) not found in MicroLoader")
     write(path, src)
-    print("MicroLoader patched (game fills the whole screen)")
+    print("MicroLoader patched (%s)" % ("game memenuhi layar (diregangkan)" if enabled
+                                        else "game proporsional di tengah, tidak gepeng"))
 
 
 def remove_samples(j2me):
@@ -735,7 +744,7 @@ def main():
         "LandscapeControls.java"))
     ap.add_argument("--keep-stock-vk", default="true")
     ap.add_argument("--smooth", default="true")
-    ap.add_argument("--fill", default="true",
+    ap.add_argument("--fill", default="false",
                     help="true = game memenuhi seluruh layar (diregangkan), false = tetap proporsional")
     ap.add_argument("--engine-sound", default="true",
                     help="true = pasang suara mesin/shift (butuh --extra-java dan --sfx)")
@@ -763,9 +772,10 @@ def main():
                          os.path.abspath(args.sfx), with_audio=engine)
     if not engine:
         print("suara mesin dimatikan (hook tetap aktif untuk deteksi mode kontrol)")
-    patch_activity(args.j2me, os.path.abspath(args.overlay), keep)
+    fill = str(args.fill).strip().lower() in ("1", "true", "yes", "y")
+    patch_activity(args.j2me, os.path.abspath(args.overlay), keep, fill)
     patch_smoothing(args.j2me, str(args.smooth).strip().lower() in ("1", "true", "yes", "y"))
-    patch_fill_screen(args.j2me, str(args.fill).strip().lower() in ("1", "true", "yes", "y"))
+    patch_fill_screen(args.j2me, fill)
     print("prepare: OK")
 
 

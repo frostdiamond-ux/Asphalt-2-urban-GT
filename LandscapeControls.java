@@ -1,13 +1,16 @@
 /*
  * Kontrol sentuh landscape untuk Asphalt Urban GT2 (J2ME-Loader flavor "midlet").
  *
- * Dua mode, otomatis:
- *  - MENU   : layar bersih tanpa tombol. Ketuk = pilih (OK), geser atas/bawah =
- *             pindah pilihan, geser kiri/kanan = kiri/kanan, ketuk pojok kiri-bawah
- *             / kanan-bawah = soft key kiri / kanan (label "SELECT"/"BACK" di game).
- *  - BALAPAN: tombol kecil muncul (kemudi, nitro, drift, MENU/BACK mungil).
+ * Dua mode, otomatis (dari state game e.bQ lewat EngineSound.isRacing()):
+ *  - MENU (termasuk menu jeda): layar bersih tanpa tombol.
+ *        ketuk 1x          = pindah pilihan (bawah)
+ *        ketuk 2x          = pilih (OK)
+ *        geser (lepas jari) = atas/bawah pindah, kiri/kanan ubah nilai
+ *        ketuk label SELECT (kanan-bawah game) = soft key kanan, BACK (kiri-bawah) = soft key kiri
+ *  - BALAPAN: tombol besar: kemudi, nitro, drift, MENU/BACK kecil di pojok.
  *
- * Mode dideteksi dari SfxHook/EngineSound (game memanggil e.y() tiap frame balapan).
+ * FILL_SCREEN diisi prepare.py: true = game diregangkan memenuhi layar,
+ * false = game proporsional 3:4 di tengah dan tombol berada di ruang kosong kiri/kanan.
  * Cadangan kalau deteksi meleset: ketuk dua jari di area kosong untuk membalik mode.
  *
  * Kode tombol game: 4/6 kemudi, 7/9 drift, 5 nitro. Ubah di KEYS bila perlu.
@@ -20,16 +23,23 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
 
 import java.util.Arrays;
 
 public final class LandscapeControls extends View {
+
+    /** diisi oleh prepare.py (--fill). */
+    private static final boolean FILL_SCREEN = false;
 
     // ---- tombol balapan ---------------------------------------------------
     private static final int STEER_L = 0;
@@ -54,8 +64,11 @@ public final class LandscapeControls extends View {
     private static final String[] LABEL = {"", "", "NITRO", "DRIFT", "DRIFT", "MENU", "BACK"};
     private static final String[] SUBLABEL = {"", "", "", "<", ">", "", ""};
 
+    private static final long DOUBLE_TAP_MS = 280;
+
     private final Activity activity;
     private final RectF[] rects = new RectF[COUNT];
+    private final RectF gameRect = new RectF();
     private final int[] holds = new int[COUNT];
     private final int[] pointerBtn = new int[32];
 
@@ -72,10 +85,12 @@ public final class LandscapeControls extends View {
     private long hintUntil;
 
     // gestur mode menu
-    private float downX, downY, anchorX, anchorY;
+    private float downX, downY;
     private long downTime;
-    private boolean moved;
     private int menuPointer = -1;
+    private float lastTapX, lastTapY;
+    private long lastTapTime;
+    private Runnable pendingSingle;
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -90,10 +105,64 @@ public final class LandscapeControls extends View {
 
     public static void attach(Activity activity) {
         EngineSound.init(activity.getApplicationContext());
+        fullScreen(activity);
         LandscapeControls v = new LandscapeControls(activity);
         activity.addContentView(v, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // ---- layar penuh: tembus area kamera (cutout), sembunyikan bilah sistem ------
+
+    @SuppressWarnings("deprecation")
+    private static void fullScreen(Activity a) {
+        try {
+            Window w = a.getWindow();
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                // 3 = ALWAYS (API 30+), 1 = SHORT_EDGES (API 28-29)
+                lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30 ? 3 : 1;
+                w.setAttributes(lp);
+            }
+            w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Buang padding/inset yang membuat game tidak menyentuh tepi (area kamera). */
+    private static void clearInsets(Activity a, View except) {
+        try {
+            View content = a.findViewById(android.R.id.content);
+            unpad(content);
+            if (content instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) content;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    if (c != except) {
+                        unpad(c);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void unpad(View v) {
+        v.setPadding(0, 0, 0, 0);
+        v.setFitsSystemWindows(false);
+        v.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                return insets;
+            }
+        });
     }
 
     private LandscapeControls(Activity activity) {
@@ -108,25 +177,41 @@ public final class LandscapeControls extends View {
         Arrays.fill(pointerBtn, -1);
 
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(1.5f * density);
-        stroke.setColor(0x66FFFFFF);
+        stroke.setStrokeWidth(2f * density);
+        stroke.setColor(0x88FFFFFF);
         fill.setStyle(Paint.Style.FILL);
         ink.setStyle(Paint.Style.FILL);
         ink.setTextAlign(Paint.Align.CENTER);
         ink.setFakeBoldText(true);
         ink.setShadowLayer(2f * density, 0f, 0f, 0xFF000000);
         setLayerType(LAYER_TYPE_SOFTWARE, null);
-        hintUntil = SystemClock.uptimeMillis() + 5000;
+        hintUntil = SystemClock.uptimeMillis() + 6000;
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         post(poll);
+        post(new Runnable() {
+            @Override
+            public void run() {
+                clearInsets(activity, LandscapeControls.this);
+            }
+        });
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus) {
+            fullScreen(activity);
+            clearInsets(activity, this);
+        }
     }
 
     private void setMode(boolean r) {
         releaseAll();
+        cancelPending();
         racing = r;
         if (!r) {
             hintUntil = SystemClock.uptimeMillis() + 4000;
@@ -134,31 +219,47 @@ public final class LandscapeControls extends View {
         invalidate();
     }
 
-    // ---- tata letak (kecil) -------------------------------------------------
+    // ---- tata letak ---------------------------------------------------------
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        float m = 14f * density;
-        float s = Math.min(h * 0.17f, 52f * density);
-        float gap = s * 0.14f;
+
+        // area tampil game: penuh, atau 3:4 di tengah (tombol ditaruh di ruang kosong samping)
+        float bar = 0f;
+        if (FILL_SCREEN) {
+            gameRect.set(0, 0, w, h);
+        } else {
+            float gw = Math.min(w, h * 0.75f);
+            bar = (w - gw) / 2f;
+            gameRect.set(bar, 0, bar + gw, h);
+        }
+
+        float m = 18f * density;
+        float s = Math.min(h * 0.27f, 100f * density);   // tombol kemudi (besar)
+        float gap = s * 0.16f;
+        if (!FILL_SCREEN && bar > 0f) {
+            // muat di ruang kosong kiri/kanan, minimal 64dp
+            s = Math.max(Math.min(s, (bar - 2f * m) / (2f + 0.16f)), 64f * density);
+            gap = s * 0.16f;
+        }
         float bottom = h - m;
         slop = gap * 0.6f;
 
         set(STEER_L, m, bottom - s, s, s);
         set(STEER_R, m + s + gap, bottom - s, s, s);
 
-        float n = s * 1.1f;
+        float n = s * 1.15f;
         float nitroTop = bottom - n;
         set(NITRO, w - m - n, nitroTop, n, n);
 
-        float ds = s * 0.78f;
+        float ds = s * 0.80f;
         float driftY = nitroTop - gap - ds;
         set(DRIFT_R, w - m - ds, driftY, ds, ds);
         set(DRIFT_L, w - m - 2f * ds - gap, driftY, ds, ds);
 
-        float sw = s * 0.85f;
-        float sh = s * 0.42f;
+        float sw = s * 0.80f;
+        float sh = s * 0.40f;
         set(SOFT_L, m, m, sw, sh);
         set(SOFT_R, w - m - sw, m, sw, sh);
     }
@@ -173,10 +274,10 @@ public final class LandscapeControls extends View {
     protected void onDraw(Canvas c) {
         if (!racing) {
             if (SystemClock.uptimeMillis() < hintUntil) {
-                ink.setColor(0xAAFFFFFF);
-                ink.setTextSize(13f * density);
-                c.drawText("Ketuk = pilih   Geser = pindah", getWidth() / 2f,
-                        getHeight() - 10f * density, ink);
+                ink.setColor(0xCCFFFFFF);
+                ink.setTextSize(14f * density);
+                c.drawText("Ketuk = pindah   Ketuk 2x = pilih   Geser = ubah nilai",
+                        getWidth() / 2f, getHeight() - 12f * density, ink);
                 postInvalidateDelayed(500);
             }
             return;
@@ -184,12 +285,12 @@ public final class LandscapeControls extends View {
         for (int i = 0; i < COUNT; i++) {
             RectF r = rects[i];
             boolean down = holds[i] > 0;
-            fill.setColor(down ? 0x99FFFFFF : 0x2CFFFFFF);
+            fill.setColor(down ? 0xAAFFFFFF : 0x44FFFFFF);
             float radius = Math.min(r.width(), r.height()) * 0.28f;
             c.drawRoundRect(r, radius, radius, fill);
             c.drawRoundRect(r, radius, radius, stroke);
 
-            ink.setColor(down ? 0xFF000000 : 0xCCFFFFFF);
+            ink.setColor(down ? 0xFF000000 : 0xEEFFFFFF);
             if (ARROW[i] >= 0) {
                 drawArrow(c, r, ARROW[i]);
             } else {
@@ -200,7 +301,7 @@ public final class LandscapeControls extends View {
                     ink.setTextSize(base * 0.28f);
                     c.drawText(SUBLABEL[i], r.centerX(), r.centerY() + base * 0.28f, ink);
                 } else {
-                    ink.setTextSize(base * (i == NITRO ? 0.20f : 0.34f));
+                    ink.setTextSize(base * (i == NITRO ? 0.22f : 0.34f));
                     float y = r.centerY() - (ink.descent() + ink.ascent()) / 2f;
                     c.drawText(LABEL[i], r.centerX(), y, ink);
                 }
@@ -211,7 +312,7 @@ public final class LandscapeControls extends View {
     private void drawArrow(Canvas c, RectF r, int dir) {
         float cx = r.centerX();
         float cy = r.centerY();
-        float a = Math.min(r.width(), r.height()) * 0.24f;
+        float a = Math.min(r.width(), r.height()) * 0.26f;
         arrowPath.reset();
         if (dir == 0) {
             arrowPath.moveTo(cx - a, cy);
@@ -237,6 +338,7 @@ public final class LandscapeControls extends View {
                 && hit(e.getX(0), e.getY(0)) < 0 && hit(e.getX(1), e.getY(1)) < 0) {
             override = !override;
             releaseAll();
+            cancelPending();
             return true;
         }
         return racing ? touchRace(e, action) : touchMenu(e, action);
@@ -249,7 +351,9 @@ public final class LandscapeControls extends View {
                 int i = e.getActionIndex();
                 int b = hit(e.getX(i), e.getY(i));
                 if (b < 0) {
-                    return false;
+                    // Tetap "dikonsumsi": kalau tidak, jari kedua (POINTER_DOWN) tidak akan
+                    // sampai ke view ini.
+                    return true;
                 }
                 track(e.getPointerId(i), b);
                 return true;
@@ -275,59 +379,90 @@ public final class LandscapeControls extends View {
     }
 
     private boolean touchMenu(MotionEvent e, int action) {
-        float step = 38f * density;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 menuPointer = e.getPointerId(0);
-                downX = anchorX = e.getX();
-                downY = anchorY = e.getY();
+                downX = e.getX();
+                downY = e.getY();
                 downTime = SystemClock.uptimeMillis();
-                moved = false;
                 return true;
-            case MotionEvent.ACTION_MOVE: {
-                int i = e.findPointerIndex(menuPointer);
-                if (i < 0) {
+            case MotionEvent.ACTION_UP: {
+                if (menuPointer < 0) {
                     return true;
                 }
-                float x = e.getX(i);
-                float y = e.getY(i);
-                float dx = x - anchorX;
-                float dy = y - anchorY;
-                if (Math.abs(dy) >= step && Math.abs(dy) >= Math.abs(dx)) {
-                    click(dy < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
-                    anchorY = y;
-                    anchorX = x;
-                    moved = true;
-                } else if (Math.abs(dx) >= step) {
-                    click(dx < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
-                    anchorX = x;
-                    anchorY = y;
-                    moved = true;
+                menuPointer = -1;
+                float dx = e.getX() - downX;
+                float dy = e.getY() - downY;
+                long now = SystemClock.uptimeMillis();
+                float swipe = 44f * density;
+                if (Math.max(Math.abs(dx), Math.abs(dy)) >= swipe) {
+                    // geser cukup digeser lalu dilepas (tidak perlu ditahan)
+                    cancelPending();
+                    lastTapTime = 0;
+                    if (Math.abs(dx) > Math.abs(dy)) {
+                        click(dx < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
+                    } else {
+                        click(dy < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
+                    }
+                } else if (now - downTime < 600) {
+                    onMenuTap(downX, downY, now);
                 }
                 return true;
             }
-            case MotionEvent.ACTION_UP: {
-                long dur = SystemClock.uptimeMillis() - downTime;
-                boolean tapped = !moved && dur < 450
-                        && Math.abs(e.getX() - downX) < 24f * density
-                        && Math.abs(e.getY() - downY) < 24f * density;
-                if (tapped) {
-                    float w = getWidth();
-                    float h = getHeight();
-                    boolean bottom = downY > h * 0.80f;
-                    if (bottom && downX < w * 0.22f) {
-                        click(KeyEvent.KEYCODE_SOFT_LEFT);
-                    } else if (bottom && downX > w * 0.78f) {
-                        click(KeyEvent.KEYCODE_SOFT_RIGHT);
-                    } else {
-                        click(KeyEvent.KEYCODE_DPAD_CENTER);
-                    }
-                }
+            case MotionEvent.ACTION_CANCEL:
                 menuPointer = -1;
                 return true;
-            }
             default:
                 return true;
+        }
+    }
+
+    private void onMenuTap(float x, float y, long now) {
+        // soft key yang digambar game (SELECT kanan-bawah, BACK kiri-bawah): langsung
+        float gw = gameRect.width();
+        float gh = gameRect.height();
+        if (gw > 0f && gh > 0f) {
+            float gx = (x - gameRect.left) / gw;
+            float gy = (y - gameRect.top) / gh;
+            if (gx >= 0.62f && gx <= 1.05f && gy >= 0.62f) {
+                cancelPending();
+                lastTapTime = 0;
+                click(KeyEvent.KEYCODE_SOFT_RIGHT);
+                return;
+            }
+            if (gx >= -0.05f && gx <= 0.30f && gy >= 0.90f) {
+                cancelPending();
+                lastTapTime = 0;
+                click(KeyEvent.KEYCODE_SOFT_LEFT);
+                return;
+            }
+        }
+        // ketuk dua kali = OK; ketuk sekali (setelah jeda) = pindah ke bawah
+        float near = 90f * density;
+        if (pendingSingle != null && now - lastTapTime < DOUBLE_TAP_MS
+                && Math.abs(x - lastTapX) < near && Math.abs(y - lastTapY) < near) {
+            cancelPending();
+            lastTapTime = 0;
+            click(KeyEvent.KEYCODE_DPAD_CENTER);
+            return;
+        }
+        lastTapTime = now;
+        lastTapX = x;
+        lastTapY = y;
+        pendingSingle = new Runnable() {
+            @Override
+            public void run() {
+                pendingSingle = null;
+                click(KeyEvent.KEYCODE_DPAD_DOWN);
+            }
+        };
+        postDelayed(pendingSingle, DOUBLE_TAP_MS);
+    }
+
+    private void cancelPending() {
+        if (pendingSingle != null) {
+            removeCallbacks(pendingSingle);
+            pendingSingle = null;
         }
     }
 
@@ -418,6 +553,7 @@ public final class LandscapeControls extends View {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(poll);
+        cancelPending();
         releaseAll();
         EngineSound.pause();
         super.onDetachedFromWindow();
