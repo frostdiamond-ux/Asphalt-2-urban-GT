@@ -15,9 +15,9 @@ on:
         type: boolean
         default: true
       fill_screen:
-        description: "Regangkan game ke seluruh layar (terlihat gepeng). Matikan = proporsional 3:4 di tengah, tombol di samping"
+        description: "Layar penuh: regangkan game memenuhi layar landscape (tanpa hitam). Matikan = proporsional 3:4 di tengah"
         type: boolean
-        default: false
+        default: true
       engine_sound:
         description: "Pasang suara mesin + bunyi pindah gigi + nitro (sfx/)"
         type: boolean
@@ -37,7 +37,7 @@ jobs:
       J2ME_REF: ${{ github.event.inputs.j2me_ref || 'master' }}
       KEEP_STOCK_VK: ${{ github.event.inputs.keep_stock_vk || 'false' }}
       SMOOTH_FILTER: ${{ github.event.inputs.smooth_filter || 'true' }}
-      FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'false' }}
+      FILL_SCREEN: ${{ github.event.inputs.fill_screen || 'true' }}
       ENGINE_SOUND: ${{ github.event.inputs.engine_sound || 'true' }}
       PLAIN_BUILD: ${{ github.event.inputs.plain_build || 'false' }}
     steps:
