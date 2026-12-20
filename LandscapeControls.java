@@ -3,15 +3,14 @@
  *
  * Dua mode, otomatis (dari state game e.bQ lewat EngineSound.isRacing()):
  *  - MENU (termasuk menu jeda): layar bersih tanpa tombol.
- *        ketuk 1x          = pindah pilihan (bawah)
- *        ketuk 2x          = pilih (OK)
+ *        ketuk 1x pada sebuah baris = sorot baris itu (kursor pindah ke sana)
+ *        ketuk lagi baris yang sama = masuk / pilih (baris nilai: ubah nilai)
  *        geser (lepas jari) = atas/bawah pindah, kiri/kanan ubah nilai
  *        ketuk label SELECT (kanan-bawah game) = soft key kanan, BACK (kiri-bawah) = soft key kiri
  *  - BALAPAN: tombol besar: kemudi, nitro, drift, MENU/BACK kecil di pojok.
  *
  * FILL_SCREEN diisi prepare.py: true = game diregangkan memenuhi layar,
  * false = game proporsional 3:4 di tengah dan tombol berada di ruang kosong kiri/kanan.
- * Cadangan kalau deteksi meleset: ketuk dua jari di area kosong untuk membalik mode.
  *
  * Kode tombol game: 4/6 kemudi, 7/9 drift, 5 nitro. Ubah di KEYS bila perlu.
  */
@@ -81,7 +80,6 @@ public final class LandscapeControls extends View {
     private float slop;
 
     private boolean racing;      // mode yang sedang dipakai
-    private boolean override;    // dibalik manual dengan ketuk dua jari
     private long hintUntil;
 
     // gestur mode menu
@@ -95,9 +93,14 @@ public final class LandscapeControls extends View {
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            boolean r = EngineSound.isRacing() ^ override;
+            boolean r = EngineSound.isRacing();
             if (r != racing) {
                 setMode(r);
+            }
+            int st = EngineSound.gameState();
+            if (st != armedState) {
+                armedState = -1;
+                armedRow = -1;
             }
             postDelayed(this, 100);
         }
@@ -276,7 +279,7 @@ public final class LandscapeControls extends View {
             if (SystemClock.uptimeMillis() < hintUntil) {
                 ink.setColor(0xCCFFFFFF);
                 ink.setTextSize(14f * density);
-                c.drawText("Ketuk = pindah   Ketuk 2x = pilih   Geser = ubah nilai",
+                c.drawText("Ketuk = sorot   Ketuk lagi = pilih   Geser = ubah nilai",
                         getWidth() / 2f, getHeight() - 12f * density, ink);
                 postInvalidateDelayed(500);
             }
@@ -333,14 +336,6 @@ public final class LandscapeControls extends View {
     public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
 
-        // cadangan: dua jari di area kosong = balik mode
-        if (action == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2
-                && hit(e.getX(0), e.getY(0)) < 0 && hit(e.getX(1), e.getY(1)) < 0) {
-            override = !override;
-            releaseAll();
-            cancelPending();
-            return true;
-        }
         return racing ? touchRace(e, action) : touchMenu(e, action);
     }
 
@@ -417,27 +412,70 @@ public final class LandscapeControls extends View {
         }
     }
 
+    // geometri baris menu dalam koordinat game 240x320: {y baris pertama, jarak antar baris, jumlah}
+    private static float[] rowGeom(int state) {
+        switch (state) {
+            case 9:  return new float[]{106.7f, 23.1f, 7};   // menu utama
+            case 23: return new float[]{90f, 23f, 3};        // Options
+            case 47: return new float[]{109.6f, 21.1f, 5};   // menu jeda
+            default: return null;
+        }
+    }
+
+    /** baris yang berisi nilai (kiri/kanan), bukan tombol masuk. */
+    private static boolean isValueRow(int state, int row) {
+        return (state == 23) || (state == 47 && (row == 1 || row == 2));
+    }
+
+    private int armedState = -1;
+    private int armedRow = -1;
+    private long armedTime;
+
     private void onMenuTap(float x, float y, long now) {
         // soft key yang digambar game (SELECT kanan-bawah, BACK kiri-bawah): langsung
         float gw = gameRect.width();
         float gh = gameRect.height();
-        if (gw > 0f && gh > 0f) {
-            float gx = (x - gameRect.left) / gw;
-            float gy = (y - gameRect.top) / gh;
-            if (gx >= 0.62f && gx <= 1.05f && gy >= 0.62f) {
-                cancelPending();
-                lastTapTime = 0;
-                click(KeyEvent.KEYCODE_SOFT_RIGHT);
-                return;
-            }
-            if (gx >= -0.05f && gx <= 0.30f && gy >= 0.90f) {
-                cancelPending();
-                lastTapTime = 0;
-                click(KeyEvent.KEYCODE_SOFT_LEFT);
-                return;
-            }
+        if (gw <= 0f || gh <= 0f) {
+            return;
         }
-        // ketuk dua kali = OK; ketuk sekali (setelah jeda) = pindah ke bawah
+        float gx = (x - gameRect.left) / gw;
+        float gy = (y - gameRect.top) / gh;
+        if (gx >= 0.62f && gx <= 1.05f && gy >= 0.62f) {
+            cancelPending();
+            lastTapTime = 0;
+            click(KeyEvent.KEYCODE_SOFT_RIGHT);
+            return;
+        }
+        if (gx >= -0.05f && gx <= 0.30f && gy >= 0.90f) {
+            cancelPending();
+            lastTapTime = 0;
+            click(KeyEvent.KEYCODE_SOFT_LEFT);
+            return;
+        }
+
+        int st = EngineSound.gameState();
+        float[] g = rowGeom(st);
+        if (g != null) {
+            float gyy = gy * 320f;
+            int row = Math.round((gyy - g[0]) / g[1]);
+            if (row < 0 || row >= (int) g[2] || Math.abs(gyy - (g[0] + row * g[1])) > g[1] * 0.62f) {
+                return;   // ketukan di luar baris menu
+            }
+            if (armedState == st && armedRow == row && now - armedTime < 4000) {
+                // ketukan kedua pada baris yang sama = masuk / pilih
+                armedRow = -1;
+                click(isValueRow(st, row) ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_CENTER);
+            } else {
+                // ketukan pertama = sorot baris itu
+                moveCursorTo(row);
+                armedState = st;
+                armedRow = row;
+                armedTime = now;
+            }
+            return;
+        }
+
+        // layar yang belum dikenal: ketuk dua kali cepat = OK (geser tetap untuk berpindah)
         float near = 90f * density;
         if (pendingSingle != null && now - lastTapTime < DOUBLE_TAP_MS
                 && Math.abs(x - lastTapX) < near && Math.abs(y - lastTapY) < near) {
@@ -453,10 +491,27 @@ public final class LandscapeControls extends View {
             @Override
             public void run() {
                 pendingSingle = null;
-                click(KeyEvent.KEYCODE_DPAD_DOWN);
             }
         };
         postDelayed(pendingSingle, DOUBLE_TAP_MS);
+    }
+
+    /** pindahkan kursor game ke baris tujuan dengan menekan atas/bawah sejumlah selisihnya. */
+    private void moveCursorTo(int row) {
+        int cur = EngineSound.cursor();
+        if (cur < 0 || cur == row) {
+            return;
+        }
+        final int key = row > cur ? KeyEvent.KEYCODE_DPAD_DOWN : KeyEvent.KEYCODE_DPAD_UP;
+        int n = Math.abs(row - cur);
+        for (int i = 0; i < n; i++) {
+            postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    click(key);
+                }
+            }, i * 120L);
+        }
     }
 
     private void cancelPending() {

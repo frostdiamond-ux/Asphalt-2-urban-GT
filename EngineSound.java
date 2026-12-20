@@ -33,6 +33,10 @@ public final class EngineSound {
     private static int idEngine;
     private static int idShift;
     private static int idNitro;
+    private static int idCrash;
+    private static int idHit;
+    private static int idSkid;
+    private static int idFinish;
     private static boolean loaded;
     private static int stream;
 
@@ -42,6 +46,17 @@ public final class EngineSound {
     private static boolean started;
 
     private static float speed;
+    // kecepatan asli dari posisi lintasan (diperhalus), dinormalkan terhadap puncak yang pernah terlihat
+    private static long lastPos = Long.MIN_VALUE;
+    private static float vSmooth;
+    private static float vRef;
+    private static boolean posValid;
+    private static long posChangedAt;
+    private static float[] hist = new float[8];   // riwayat kecepatan ternormalisasi (~400 ms)
+    private static long lastCrash;
+    private static long lastHit;
+    private static long lastSkid;
+    private static int prevState = -1;
     private static int gear;
     private static long dipUntil;
     private static long raceStart;
@@ -119,6 +134,72 @@ public final class EngineSound {
         return -1;
     }
 
+    private static java.lang.reflect.Field cursorField;
+    private static boolean cursorSearched;
+
+    /** indeks baris yang disorot game di menu (field statis int "f" di kelas e), atau -1. */
+    public static int cursor() {
+        try {
+            if (!cursorSearched) {
+                cursorSearched = true;
+                for (java.lang.reflect.Field f : Class.forName("e").getDeclaredFields()) {
+                    if (f.getName().equals("f") && f.getType() == int.class
+                            && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        cursorField = f;
+                        break;
+                    }
+                }
+            }
+            if (cursorField != null) {
+                return cursorField.getInt(null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "cursor", t);
+        }
+        return -1;
+    }
+
+    private static java.lang.reflect.Field carField;
+    private static java.lang.reflect.Field posField;
+    private static boolean posSearched;
+
+    /** posisi lintasan mobil/motor pemain (e.aL -> a.l), atau Long.MIN_VALUE bila tak ada. */
+    private static long readPos() {
+        try {
+            if (!posSearched) {
+                posSearched = true;
+                Class<?> ec = Class.forName("e");
+                for (java.lang.reflect.Field f : ec.getDeclaredFields()) {
+                    if (f.getName().equals("aL") && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        carField = f;
+                        break;
+                    }
+                }
+                if (carField != null) {
+                    for (java.lang.reflect.Field f : carField.getType().getDeclaredFields()) {
+                        if (f.getName().equals("l") && f.getType() == int.class) {
+                            f.setAccessible(true);
+                            posField = f;
+                            break;
+                        }
+                    }
+                }
+                Log.d(TAG, "posisi pemain: " + carField + " / " + posField);
+            }
+            if (carField != null && posField != null) {
+                Object car = carField.get(null);
+                if (car != null) {
+                    return posField.getInt(car);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "readPos", t);
+        }
+        return Long.MIN_VALUE;
+    }
+
     /** sfx tambahan (nitro): MUSIC+SFX ke atas. */
     private static boolean sfxOn() {
         return soundMode() >= 2;
@@ -139,10 +220,14 @@ public final class EngineSound {
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
-            pool = new SoundPool.Builder().setMaxStreams(4).setAudioAttributes(attrs).build();
+            pool = new SoundPool.Builder().setMaxStreams(6).setAudioAttributes(attrs).build();
             idEngine = load(ctx, "sfx/engine_car.wav");
             idShift = load(ctx, "sfx/shift.wav");
             idNitro = load(ctx, "sfx/nitro.wav");
+            idCrash = load(ctx, "sfx/crash.wav");
+            idHit = load(ctx, "sfx/hit.wav");
+            idSkid = load(ctx, "sfx/skid.wav");
+            idFinish = load(ctx, "sfx/finish.wav");
             loaded = true;
         } catch (Throwable t) {
             Log.e(TAG, "init gagal", t);
@@ -197,11 +282,26 @@ public final class EngineSound {
                 speed = 0f;
                 gear = 0;
                 raceStart = now;
+                lastPos = Long.MIN_VALUE;
+                vSmooth = 0f;
+                posValid = false;
+                posChangedAt = now;
+                java.util.Arrays.fill(hist, 0f);
                 startEngine();
             } else {
                 stopEngine();
             }
         }
+        // selesai balapan: dari state 46 langsung ke state selain jeda (47) = garis finish
+        if (prevState == STATE_RACE && st != STATE_RACE && st != 47 && st >= 0 && now - raceStart > 3000) {
+            if (loaded && sfxOn() && idFinish != 0) {
+                pool.play(idFinish, 0.8f, 0.8f, 3, 0, 1f);
+            }
+            if (loaded && engineOn() && idSkid != 0) {
+                pool.play(idSkid, 0.9f, 0.9f, 3, 0, 1f);   // mengerem di garis finish
+            }
+        }
+        prevState = st;
         if (stream != 0 && !engineOn()) {
             stopEngine();   // mode diturunkan dari menu jeda saat balapan
         }
@@ -215,7 +315,13 @@ public final class EngineSound {
         float dt = Math.min(0.2f, (now - lastTick) / 1000f);
         lastTick = now;
 
-        speed = modelSpeed(speed, dt);
+        boolean real = updateRealSpeed(now, dt);
+        if (real) {
+            speed = Math.max(0f, Math.min(1f, vRefNorm()));
+            detectEvents(now);
+        } else {
+            speed = modelSpeed(speed, dt);
+        }
         int g = 0;
         while (g < GEAR_TOP.length - 1 && speed >= GEAR_TOP[g]) {
             g++;
@@ -238,6 +344,72 @@ public final class EngineSound {
         float vol = 0.30f + 0.40f * speed;
         pool.setRate(stream, rate);
         pool.setVolume(stream, vol, vol);
+    }
+
+    /** perbarui kecepatan asli dari posisi lintasan. true bila datanya dapat dipercaya. */
+    private static boolean updateRealSpeed(long now, float dt) {
+        long pos = readPos();
+        if (pos == Long.MIN_VALUE) {
+            return false;
+        }
+        if (lastPos != Long.MIN_VALUE && dt > 0f) {
+            long dp = pos - lastPos;
+            if (dp < 0 || dp > 200000) {
+                dp = 0;                   // putaran lintasan / lompatan: abaikan
+            }
+            if (dp != 0) {
+                posChangedAt = now;
+                posValid = true;
+            }
+            float v = dp / dt;
+            vSmooth += (v - vSmooth) * 0.35f;
+            if (vSmooth > vRef) {
+                vRef = vSmooth;
+            }
+        }
+        lastPos = pos;
+        // posisi tidak pernah bergerak selama 5 detik balapan: anggap tidak bisa dipakai
+        if (!posValid && now - posChangedAt > 5000) {
+            return false;
+        }
+        return posValid;
+    }
+
+    private static float vRefNorm() {
+        return vRef > 0f ? vSmooth / vRef : 0f;
+    }
+
+    /** rem, senggolan, dan tabrakan dari penurunan kecepatan mendadak. */
+    private static void detectEvents(long now) {
+        float cur = speed;
+        float past = hist[hist.length - 1];
+        System.arraycopy(hist, 0, hist, 1, hist.length - 1);   // geser riwayat
+        hist[0] = cur;
+        float drop = past - cur;                                // selama ~400 ms
+        if (!loaded) {
+            return;
+        }
+        if (drop > 0.30f && past > 0.35f && now - lastCrash > 1200) {
+            lastCrash = now;
+            lastHit = now;
+            if (sfxOn() && idCrash != 0) {
+                pool.play(idCrash, 1f, 1f, 3, 0, 1f);
+            }
+            if (engineOn() && idSkid != 0) {
+                pool.play(idSkid, 0.7f, 0.7f, 2, 0, 1f);
+            }
+            dipUntil = now + 500;
+        } else if (drop > 0.12f && past > 0.25f && now - lastHit > 700) {
+            lastHit = now;
+            if (sfxOn() && idHit != 0) {
+                pool.play(idHit, 0.9f, 0.9f, 3, 0, 1f);
+            }
+        } else if (drop > 0.10f && cur > 0.15f && !nitroHeld && now - lastSkid > 1800 && now - lastHit > 900) {
+            lastSkid = now;
+            if (engineOn() && idSkid != 0) {
+                pool.play(idSkid, 0.6f + 0.4f * Math.min(1f, drop * 3f), 0.6f, 2, 0, 1f);   // mengerem
+            }
+        }
     }
 
     // Pengganti sementara kecepatan asli: naik perlahan, nitro mempercepat.

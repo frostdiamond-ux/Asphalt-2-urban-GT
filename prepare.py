@@ -434,6 +434,30 @@ def patch_sound_menu(data):
     return bytes(b)
 
 
+def patch_item_pickup(data):
+    """a.a(La;I)Z: item nitro (kasus 0) dan bintang (kasus 3) tidak pernah dihapus dari
+    tabel objek jalan (e.c[S] = -4096) seperti item lain, sehingga tampilannya menempel.
+    Arahkan keduanya ke urutan penghapusan yang sudah ada di akhir method (offset 405)."""
+    utf, fieldrefs, methods = _class_info(data)
+    cand = [m for m in methods if m[0] == "a" and m[1] == "(La;I)Z"]
+    if len(cand) != 1:
+        die("a.a(La;I)Z tidak ditemukan")
+    start, ln = cand[0][2], cand[0][3]
+    b = bytearray(data)
+
+    def edit(off, old, new, what):
+        if off + 3 > ln or bytes(b[start + off:start + off + 3]) != old:
+            die("a.a(La;I)Z+%d tidak cocok untuk '%s' (jar berbeda dari yang diharapkan)" % (off, what))
+        b[start + off:start + off + 3] = new
+
+    # kasus 0 (nitro): if_icmpge 416 -> 405 dan goto 416 -> 405
+    edit(345, bytes([0xa2, 0x00, 0x47]), bytes([0xa2, 0x00, 0x3c]), "nitro penuh")
+    edit(356, bytes([0xa7, 0x00, 0x3c]), bytes([0xa7, 0x00, 0x31]), "nitro bertambah")
+    # kasus 3 (bintang): goto 416 -> 405
+    edit(389, bytes([0xa7, 0x00, 0x1b]), bytes([0xa7, 0x00, 0x10]), "bintang")
+    return bytes(b)
+
+
 def patch_text_pak(data):
     nl = struct.unpack("<H", data[0:2])[0]
     if nl != 4:
@@ -503,6 +527,9 @@ def split_jar(j2me, jar, engine_hooks=False):
                     continue  # manifest handled below; signatures are useless here
                 data = zin.read(info.filename)
                 if name.endswith(".class"):
+                    if engine_hooks and name == "a.class":
+                        data = patch_item_pickup(data)
+                        print("item nitro/bintang kini dihapus saat diambil (tidak menempel)")
                     data, rep = rewrite_resource_calls(data)
                     if rep:
                         print("bytecode ditulis ulang: %s (%d panggilan getResourceAsStream)" % (name, rep))
