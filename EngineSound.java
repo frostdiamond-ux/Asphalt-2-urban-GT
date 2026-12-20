@@ -274,10 +274,20 @@ public final class EngineSound {
     private static void tick() {
         long now = SystemClock.uptimeMillis();
         int st = gameState();   // e.y() juga dipanggil saat jeda (state 47), jadi cek state juga
-        boolean r = now - lastFrame < FRAME_TIMEOUT_MS && (st < 0 || st == STATE_RACE);
+        // balapan = frame gambar jalan masih berjalan DAN bukan menu jeda (47) / dialog jeda (48).
+        // Nilai state selama balapan bisa 45 atau 46 (hitung mundur / jalan), jadi tidak dipatok.
+        boolean r = now - lastFrame < FRAME_TIMEOUT_MS && st != 47 && st != 48;
         if (r != racing) {
             racing = r;
             Log.d(TAG, "racing=" + r);
+            if (!r && now - raceStart > 3000 && st != 47 && st != 48 && st >= 0) {
+                if (loaded && sfxOn() && idFinish != 0) {
+                    pool.play(idFinish, 0.8f, 0.8f, 3, 0, 1f);
+                }
+                if (loaded && engineOn() && idSkid != 0) {
+                    pool.play(idSkid, 0.9f, 0.9f, 3, 0, 1f);   // mengerem di garis finish
+                }
+            }
             if (r) {
                 speed = 0f;
                 gear = 0;
@@ -290,15 +300,6 @@ public final class EngineSound {
                 startEngine();
             } else {
                 stopEngine();
-            }
-        }
-        // selesai balapan: dari state 46 langsung ke state selain jeda (47) = garis finish
-        if (prevState == STATE_RACE && st != STATE_RACE && st != 47 && st >= 0 && now - raceStart > 3000) {
-            if (loaded && sfxOn() && idFinish != 0) {
-                pool.play(idFinish, 0.8f, 0.8f, 3, 0, 1f);
-            }
-            if (loaded && engineOn() && idSkid != 0) {
-                pool.play(idSkid, 0.9f, 0.9f, 3, 0, 1f);   // mengerem di garis finish
             }
         }
         prevState = st;
